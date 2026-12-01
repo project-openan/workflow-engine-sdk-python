@@ -11,6 +11,9 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
+The suite lives in `tests/`. The sample scenario test is kept with the sample
+code and is not part of the default run: `python -m pytest samples -q`.
+
 Construct the host's `A2ATClient` with an existing `.env` path. Text-generation and semantic-validation calls need a configured LLM; deterministic negotiation `from_data` generation does not make an LLM call.
 
 ## 2. Workflow model

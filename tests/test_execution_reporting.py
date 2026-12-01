@@ -150,7 +150,7 @@ def test_spool_ownership_outlives_a_timed_out_close_and_is_visible_to_another_pr
         "SpoolLease(Path(sys.argv[1])).close()"
     )
     contender_command = [sys.executable, "-c", contender, str(reporter._spool)]
-    project_root = Path(__file__).resolve().parent
+    project_root = Path(__file__).resolve().parents[1]
     try:
         _run(reporter, str(uuid4())).finish("succeeded")
         assert entered.wait(3)

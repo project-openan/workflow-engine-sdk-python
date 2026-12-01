@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def test_release_reads_the_dynamic_package_version():
-    workflow = Path(__file__).parent / ".github/workflows/release.yml"
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
     line = next(
         line for line in workflow.read_text().splitlines() if "PROJECT_VERSION=" in line
     )
@@ -24,7 +24,7 @@ def test_release_reads_the_dynamic_package_version():
 
 def test_sdist_ships_only_the_package():
     """examples/ and samples/ are test material and must stay out of the sdist."""
-    root = Path(__file__).parent
+    root = Path(__file__).resolve().parents[1]
     manifest = (root / "MANIFEST.in").read_text(encoding="utf-8")
     assert "recursive-include examples" not in manifest
     assert "prune examples" in manifest

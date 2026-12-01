@@ -11,6 +11,10 @@ python -m pytest -q
 python -m build
 ```
 
+Tests live in `tests/`; `python -m pytest -q` runs them. The sample scenario test
+stays under `samples/` and only runs when the optional sample dependencies are
+installed: `python -m pytest samples -q`.
+
 Keep Java and Python protocol behavior aligned when changing workflow models,
 events, routing, Task-T, or Negotiation-T. Add regression tests for both SDKs
 when a change affects shared semantics.

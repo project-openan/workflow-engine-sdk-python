@@ -760,7 +760,7 @@ async def test_stream_message_rejects_a_non_positive_timeout():
 def test_distribution_version_has_a_single_source():
     import tomllib
 
-    pyproject = Path(__file__).resolve().parent / "pyproject.toml"
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     project = data["project"]
 
@@ -779,7 +779,7 @@ def test_declared_a2a_t_sdk_lower_bound_matches_the_verifier():
     """verify_sdk.py and package metadata require the current stateless SDK."""
     import tomllib
 
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parents[1]
     data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     declared = [
         dep for dep in data["project"]["dependencies"]

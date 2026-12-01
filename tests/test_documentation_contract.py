@@ -5,7 +5,7 @@
 import ast
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_center_login_example_uses_actual_top_level_response_and_separate_tokens():

@@ -29,5 +29,6 @@ def test_sdist_ships_only_the_package():
     assert "recursive-include examples" not in manifest
     assert "prune examples" in manifest
     assert "prune samples" in manifest
+    assert "prune tests" in manifest
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'include = ["workflow_engine*"]' in pyproject

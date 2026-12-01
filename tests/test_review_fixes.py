@@ -786,4 +786,4 @@ def test_declared_a2a_t_sdk_lower_bound_matches_the_verifier():
         if dep.startswith("a2a-t-sdk")
     ]
     assert declared == ["a2a-t-sdk>=1.2.0,<2"]
-    assert "1.2.0" in (root / "verify_sdk.py").read_text(encoding="utf-8")
+    assert "1.2.0" in (root / "scripts" / "verify_sdk.py").read_text(encoding="utf-8")

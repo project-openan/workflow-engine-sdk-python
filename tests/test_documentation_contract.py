@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_center_login_example_uses_actual_top_level_response_and_separate_tokens():
-    text = (ROOT / "DEVELOPER_GUIDE.md").read_text(encoding="utf-8")
+    text = (ROOT / "docs" / "DEVELOPER_GUIDE.md").read_text(encoding="utf-8")
     begin = text.index("import os\nimport httpx")
     end = text.index("\n```", begin)
     snippet = text[begin:end]

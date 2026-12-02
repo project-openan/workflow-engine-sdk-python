@@ -357,7 +357,7 @@ async def test_selection_refuses_when_every_candidate_is_declared_for_another_ho
 
 def test_a_server_that_never_starts_is_reported_and_released(monkeypatch):
     """A local agent that cannot come up fails the demo by name instead of hanging on it."""
-    import uvicorn
+    uvicorn = pytest.importorskip("uvicorn", reason="the samples extra provides the server stack")
 
     class NeverStarted:
         started = False
@@ -660,6 +660,7 @@ async def test_cancelling_a_host_task_cancels_the_run_it_started():
 
 def test_a_server_that_cannot_bind_its_port_fails_loudly(center):
     """A local agent whose port is taken fails the start-up, leaving no listener behind."""
+    pytest.importorskip("uvicorn", reason="the samples extra provides the server stack")
     taken = socket.socket()
     taken.bind(("127.0.0.1", 0))
     taken.listen()

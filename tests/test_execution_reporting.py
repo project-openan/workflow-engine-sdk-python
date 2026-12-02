@@ -1344,7 +1344,10 @@ def test_a_plain_request_is_reported_from_its_parts():
     slots = Struct()
     slots.update({"task_object": "SPN-DEMO", "region": "City1"})
     structured = MessageContent((Part(data=Value(struct_value=slots)),), {}, frozenset())
-    assert capture.request_summary(structured) == '{"task_object": "SPN-DEMO", "region": "City1"}'
+    # JSON object key order is not part of the contract (protobuf Struct does not
+    # guarantee it across CPython versions), so compare the decoded mappings.
+    summary = json.loads(capture.request_summary(structured))
+    assert summary == {"task_object": "SPN-DEMO", "region": "City1"}
 
 
 def test_outputs_accept_a_single_mapping_as_well_as_a_list():

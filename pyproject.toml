@@ -61,5 +61,5 @@ version = { attr = "workflow_engine.__version__" }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["."]
+testpaths = ["tests"]
 python_files = ["test_*.py"]

@@ -161,9 +161,9 @@ Bearer Token；OAuth2 的申请、刷新由业务已有认证库完成，也可�
 
 ## 文档与验证
 
-- [设计说明](DESIGN.md)
-- [集成开发指南](DEVELOPER_GUIDE.md)
-- [英文 README](README_en.md)
+- [设计说明](docs/DESIGN.md)
+- [集成开发指南](docs/DEVELOPER_GUIDE.md)
+- [英文 README](docs/README_en.md)
 
 ```bash
 python -m pip install -e ".[dev]"

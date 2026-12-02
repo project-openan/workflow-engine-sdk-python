@@ -13,3 +13,6 @@ pip-wheel-metadata/
 .env
 .demo-spool/
 .pytest_cache/
+.ruff_cache/
+.coverage
+.coverage-boost/

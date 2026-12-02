@@ -125,7 +125,7 @@ validated for duplicate names, invalid characters and reserved transport headers
 
 - [Design](DESIGN.md)
 - [Developer guide](DEVELOPER_GUIDE.md)
-- [Chinese README](README.md)
+- [Chinese README](../README.md)
 
 ```bash
 python -m pip install -e ".[dev]"

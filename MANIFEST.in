@@ -1,6 +1,8 @@
 include README.md
-include README_en.md
-include requirements.txt
+include docs/README_en.md
+
+# tests/ is run from the repository; it is not part of the SDK distribution.
+prune tests
 
 # examples/ and samples/ are auxiliary test material, not part of the SDK
 # distribution. Keep them out of the sdist as well as the wheel.

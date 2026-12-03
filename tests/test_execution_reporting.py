@@ -311,6 +311,9 @@ def test_finished_task_carries_its_answers_and_every_output(tmp_path, monkeypatc
         run.observe("agent_artifact_update", {
             "agent": "City1", "task_id": "wire-id", "logical_task_id": "task-1", "text": "RX has no light (LOS)",
         })
+        run.observe("agent_artifact_update", {
+            "agent": "City1", "task_id": "wire-id", "logical_task_id": "task-1", "text": "RX has no light (LOS)",
+        })
         # A legacy event without a task ID can still be matched to a single in-flight task.
         run.observe("agent_status_update", {"agent": "City1", "state": "TASK_STATE_COMPLETED", "text": "Completed"})
         run.observe("task_response", {
@@ -326,9 +329,10 @@ def test_finished_task_carries_its_answers_and_every_output(tmp_path, monkeypatc
     result = finished["data"]["result"]
     assert result["outputs"] == {"conclusion": "fault on City1", "nested": {"port": "P499037"}, "score": 7}
     assert "RX has no light (LOS)" in result["summary"] and "Completed" in result["summary"]
+    assert result["summary"].count("RX has no light (LOS)") == 1
     assert result["summary"].startswith("agent: City1\ntask: SPN private line diagnosis\nresponse:")
     progress = [e for e in received if e["type"] == PREFIX + "task.progressed.v1"]
-    assert [e["data"]["task_ref"] for e in progress] == ["s0/t0", "s0/t0", "s0/t0"]
+    assert [e["data"]["task_ref"] for e in progress] == ["s0/t0"] * 4
     assert progress[0]["data"]["input_summary"] == "Inspect RX"
     assert all("interaction" not in e["data"] for e in progress[1:]), "content progress has no phase label"
 

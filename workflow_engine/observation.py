@@ -780,8 +780,12 @@ class _Run:
             return ""
         stored = self.task_chars.get(task_id, 0)
         if stored < self.capture.content_chars:
-            self.task_text.setdefault(task_id, []).append(text)
-            self.task_chars[task_id] = stored + len(text)
+            answers = self.task_text.setdefault(task_id, [])
+            # A peer can repeat its artifact on both the task snapshot and
+            # terminal response. Keep the original progress events intact.
+            if text not in answers:
+                answers.append(text)
+                self.task_chars[task_id] = stored + len(text)
         return text
 
     def _finish_task(self, data, task):

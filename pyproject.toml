@@ -35,6 +35,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "build>=1.2.0",
+    "coverage[toml]>=7.4",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
 ]
@@ -63,3 +64,27 @@ version = { attr = "workflow_engine.__version__" }
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+# Line coverage gate: combined line coverage over the package plus the example
+# and sample code must stay at or above 95 percent (enforced by CI), and CI
+# additionally requires the package alone to stay at or above 95 percent so
+# example or sample coverage cannot mask a regression in shipped code. The gate
+# is on line coverage, as in registry-center; branch data is not part of the
+# total.
+[tool.coverage.run]
+branch = false
+source = ["workflow_engine", "examples", "samples"]
+omit = [
+    "*/tests/*",
+    "*/test_*.py",
+    "*/conftest.py",
+]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
+skip_empty = true
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+]

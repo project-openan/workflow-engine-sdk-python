@@ -1,18 +1,23 @@
 # Developer Guide
 
+[简体中文](DEVELOPER_GUIDE_zh.md) · [Documentation index](README.md)
+
 ## 1. Required versions
 
 - Python 3.12 or newer
-- `a2a-sdk>=1.1.2,<2`
+- `a2a-sdk[grpc]>=1.1.2,<2`
 - `a2a-t-sdk>=1.2.0,<2` (the engine uses its core metadata contract; host callbacks use its content APIs; removed state-machine APIs are unsupported)
 
 ```bash
-python -m pip install -e ".[dev]"
-python -m pytest -q
+python -m pip install -e ".[dev,samples]"
+python -m pytest tests samples -q
 ```
 
-The suite lives in `tests/`. The sample scenario test is kept with the sample
-code and is not part of the default run: `python -m pytest samples -q`.
+Run `python -m pytest tests -q` for the SDK suite alone. The `samples/` directory
+contains the SPN scenario tests and their fixtures. CI and release run both suites
+and verify the built distribution in a separate virtual environment.
+For release builds, run `python -m build` and `python scripts/check_distribution.py dist`
+from the repository root after installing the development extra.
 
 Construct the host's `A2ATClient` with an existing `.env` path. Text-generation and semantic-validation calls need a configured LLM; deterministic negotiation `from_data` generation does not make an LLM call.
 
@@ -225,6 +230,10 @@ If `engine_client` is supplied, the caller must close its transport.
 
 One `WorkflowEngineClient` may be bound to only one active `WorkflowExecutor` at a time. Create separate clients for concurrent workflow executions; transports may be shared only through an adapter that explicitly supports that ownership model.
 
+`WorkflowExecutionClient` describes the dispatch, timeout, and binding methods accepted by `WorkflowExecutor` and `execute_psop`. The host owns any client it passes in. A custom client can implement `map_task_failure(error: BaseException) -> TaskResult | None` to include safe protocol error codes and details in execution history. Return a failed `TaskResult` for recognized errors and `None` to use the executor's default mapping. Clients with no protocol-specific mapping can omit the method.
+
+For standalone error mapping, import `map_task_failure` from `workflow_engine.client`. Pass it as `map_protocol_failure=map_task_failure` to `failure_to_task_result()` to keep A2A codes and fall back to the core mapping for other errors.
+
 ## 5. Event contract
 
 Runner lifecycle: `start`, `complete`, `error`, `close`.
@@ -342,7 +351,9 @@ The provider owns token acquisition. The engine does not read provider-specific 
 
 ## 9. TLS and diagnostics
 
-Default TLS verifies the server with system trust. Optional parameters are `ca_certs_path`, `client_cert_path`, `client_key_path`, `client_key_password`, and `crl_path`. Missing or invalid configured files raise during construction. Explicit TLS/mTLS/CRL options are rejected when the selected protocol cannot apply the HTTP client configuration; select an HTTP protocol or configure that transport's TLS independently. An explicitly preferred protocol absent from the AgentCard fails instead of falling back silently.
+Default TLS verifies the server with system trust. HTTP accepts `ca_certs_path`, `client_cert_path`, `client_key_path`, `client_key_password`, and `crl_path`. The built-in gRPC transport accepts the CA and mTLS options. A configured CRL rejects the gRPC connection. Use HTTP when CRL enforcement is required. An explicitly preferred protocol must be present on the AgentCard.
+
+Standard SDK installation installs `a2a-sdk[grpc]` and its `grpcio` dependency. HTTP-only clients can import and run the SDK without `grpcio`. Resolve dependencies when upgrading a deployment that uses gRPC.
 
 For encrypted agent credentials, pass `credential_encryption_key=<64-hex-character key>` to `A2ATransport` so each host instance can receive its key from a secret manager. `A2AT_CRED_KEY` remains a fallback when no key is injected. Neither key is logged.
 
@@ -409,11 +420,52 @@ matches = await search_psop(center_url, intent, top_n=5, auth_provider=auth, **t
 
 Both paths follow the same rules: never loop on 401, never refresh on 403/503, and never blindly
 replay write or execution requests. A host that already owns an OAuth2 library can instead
-implement the asynchronous `HttpAuthProvider.headers(url, client)` interface. Center accounts and
-registry tokens stay independent; registry operations are never replayed automatically.
+implement the asynchronous `HttpHeaderProvider.headers(url, client)` interface for registry, PSOP,
+and execution reporting. Providers may also implement `invalidate(url, rejected_headers)` to
+allow one retry after a 401 where supported. The `HttpAuthProvider` base provides a default hook
+that declines retries. Center accounts and registry tokens stay independent, and registry operations
+are never replayed automatically.
 
-Head/source capabilities and published packages are different delivery stages. Pin a released
-version supported by the consuming center; an editable local install does not update a container
-dependency, and this documentation change does not publish a new SDK.
+Use [PyPI release history](https://pypi.org/project/workflow-exec-engine/#history) to select a release
+supported by the consuming center. The [Unreleased changelog](../CHANGELOG.md#unreleased) tracks main
+branch changes for the next release.
 
 `ssl_verify=False` is available for controlled development endpoints with untrusted certificates. It is scoped to the created HTTP client and does not change process-wide TLS defaults.
+
+## 11. Execution reporting and replay
+
+Select a PSOP for each request. Use `search_psop` for intent-based discovery and `load_psop` to read
+the chosen definition. `Workflow.declared_host()` reads `workflow_host` or the single host inferred
+from legacy `SelfLoop` tasks and rejects conflicting host declarations. Follow the runnable
+[SPN demo](../examples/README.md) for a ranked search and host-selection example.
+
+For a center-authorized host, create one `CenterExecutionReporting(center_url, auth)` session. Pass
+the `ExecutionReporter | None` returned by `reporting.for_psop(workflow)` to `execute_psop` as `reporter`.
+The normal host path needs only the center URL and its credential. The loaded PSOP supplies its
+published `revision` and `reporting_source`. The runner assigns a fresh `execution_id` to each
+invocation, and the SDK sends ordered CloudEvents in REST batches to `POST /api/v1/execution-events`.
+Look up the same ID in the center's execution records. The runner's event iterator and independent
+Notification-T SSE subscriptions have separate lifecycles from reporting.
+
+```python
+from workflow_engine import CenterExecutionReporting
+from workflow_engine.observation import ContentCapture
+
+reporting = CenterExecutionReporting(
+    center_url, auth, capture=ContentCapture(2000, ("diagnosis",)),
+)
+```
+
+- The default center session captures node status and readable summaries. Use `ContentCapture()` for
+  status only, or name approved structured output fields as shown above for detailed replay.
+- The first authorized PSOP binds the session to its reporting identity. If a later PSOP supplies
+  a different identity, `for_psop` returns `None` and existing runs continue reporting.
+- The spool defaults to `~/.openan/execution-events`. `OPENAN_EXECUTION_SPOOL` changes the root.
+  Host processes sharing a reporting identity use distinct, stable `OPENAN_EXECUTION_INSTANCE` values
+  or separate spool directories.
+- The runner delivers execution outcomes even if reporting is unavailable. To confirm delivery, wait
+  for `reporter.await_delivery(execution_id, timeout)` in a worker thread. On host shutdown call
+  `await asyncio.to_thread(reporting.close)` so credential callbacks can finish on the event loop.
+
+`ExecutionReporter` is available for hosts with a separately issued reporting token and source.
+The [design notes](DESIGN.md#10-execution-reporting) explain per-run correlation and recovery.

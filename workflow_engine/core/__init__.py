@@ -26,7 +26,7 @@ from workflow_engine.core.models import (
     WorkflowSearchResult,
 )
 from workflow_engine.core.context_builder import ContextBuilder
-from workflow_engine.core.executor import WorkflowExecutor
+from workflow_engine.core.executor import WorkflowExecutionClient, WorkflowExecutor
 from workflow_engine.core.workflow_validator import validate_workflow, find_workflow_errors
 
 __all__ = [
@@ -37,5 +37,5 @@ __all__ = [
     "WorkflowInput", "RouteRequest", "RouteDecision", "NegotiationRequest",
     "NegotiationReply", "NegotiationSend", "NegotiationStop", "NegotiationExchange",
     "WorkflowSearchResult",
-    "ContextBuilder", "WorkflowExecutor", "validate_workflow", "find_workflow_errors",
+    "ContextBuilder", "WorkflowExecutionClient", "WorkflowExecutor", "validate_workflow", "find_workflow_errors",
 ]

@@ -797,6 +797,27 @@ async def test_eng_019_submitted_without_remote_task_identity_rejected():
         await client.dispatch(_task_request(), MessageContent.text("task"), _Accepting())
 
 
+async def test_status_only_stream_keeps_the_remote_task_for_polling():
+    class StatusOnlyTransport(_Transport):
+        async def consume_stream(self, client, request, callback, agent_name):
+            self._context_id = request.message.context_id
+            callback(EventType.AGENT_STATUS_UPDATE, {
+                "agent": agent_name, "task_id": "remote-1", "context_id": self._context_id,
+                "state": "TASK_STATE_WORKING",
+            })
+            return SendMessageResult(task_state="TASK_STATE_WORKING")
+
+        async def get_task(self, agent_name, task_id):
+            assert task_id == "remote-1"
+            return await super().get_task(agent_name, task_id)
+
+    transport = StatusOnlyTransport(poll_results=[_completed(task_id="remote-1")])
+    client = WorkflowEngineClient(transport)
+    result = await client.dispatch(_task_request(), MessageContent.text("task"), _Accepting())
+    assert result.task_state == "TASK_STATE_COMPLETED"
+    assert transport.polls == 1
+
+
 async def test_eng_020_working_poll_loop_deadline_expires(monkeypatch):
     """TC-ENG-020 | 非终态轮询超时抛 TimeoutError 并取消远端任务
 

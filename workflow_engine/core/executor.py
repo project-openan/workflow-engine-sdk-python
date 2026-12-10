@@ -11,7 +11,8 @@ import asyncio
 import copy
 import uuid
 from collections import Counter, deque
-from typing import Any, Dict, Optional
+from collections.abc import Callable
+from typing import Any, Dict, Optional, Protocol
 
 from loguru import logger
 
@@ -26,14 +27,36 @@ from workflow_engine.core.models import (
 from workflow_engine.core.workflow_validator import TERMINAL_TARGETS, validate_workflow
 
 
+class WorkflowExecutionClient(Protocol):
+    """Task dispatch and execution binding used by the workflow executor."""
+
+    @property
+    def callback_timeout_seconds(self) -> float: ...
+
+    def begin_execution(
+        self, execution_id: str, control_point: ControlPoint, event_callback: EventCallback, /,
+    ) -> None: ...
+
+    def end_execution(self, execution_id: str, /) -> None: ...
+
+    async def dispatch(
+        self, request: TaskRequest, content: MessageContent, callbacks: ControlPoint, /,
+    ) -> SendMessageResult: ...
+
+
 class WorkflowExecutor:
-    """Single-use workflow executor. Ready steps and step subtasks run concurrently."""
+    """Single-use workflow executor. Ready steps and step subtasks run concurrently.
+
+    A client may implement ``map_task_failure(error)`` to return a failed
+    ``TaskResult`` for its protocol errors. Return ``None`` for errors the
+    client does not recognize so the executor can apply its standard mapping.
+    """
 
     def __init__(
         self,
         workflow: Workflow,
         control_point: ControlPoint,
-        engine_client,
+        engine_client: WorkflowExecutionClient,
         event_callback: Optional[EventCallback] = None,
         runtime_intent: str = "",
         lang: str = "zh",
@@ -41,6 +64,9 @@ class WorkflowExecutor:
         self.workflow = copy.deepcopy(workflow)
         self.control_point = control_point
         self.engine_client = engine_client
+        self._client_failure_mapper: Callable[[BaseException], TaskResult | None] | None = getattr(
+            engine_client, "map_task_failure", None,
+        )
         self.event_callback = event_callback or EventCallback()
         self.lang = lang or "zh"
         self.execution_id = str(uuid.uuid4())
@@ -262,7 +288,7 @@ class WorkflowExecutor:
             self._report_cancelled(step, task, index, request)
             raise
         except Exception as exc:
-            result = failure_to_task_result(exc)
+            result = failure_to_task_result(exc, map_protocol_failure=self._client_failure_mapper)
 
         task.status = TaskStatus.SUCCESS if result.success else TaskStatus.FAILED
         execution_result = TaskExecutionResult(

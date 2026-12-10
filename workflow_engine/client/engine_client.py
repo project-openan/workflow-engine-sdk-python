@@ -16,13 +16,14 @@ from a2a_t.core import NegotiationContext, NegotiationPerformative
 import httpx
 from loguru import logger
 
+from workflow_engine.client._failure_mapping import map_task_failure as _map_a2a_task_failure
 from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.a2at_messages import A2atMessages
 from workflow_engine.client.extensions import A2ATExtension
 from workflow_engine.control.control_points import EventCallback, EventType
 from workflow_engine.core.models import (
     A2AStreamEvent, BusinessFailure, MessageContent, NegotiationExchange, NegotiationRequest,
-    NegotiationSend, NegotiationStop, ReceivedMessage, SendMessageResult, TaskRequest,
+    NegotiationSend, NegotiationStop, ReceivedMessage, SendMessageResult, TaskRequest, TaskResult,
 )
 
 
@@ -45,6 +46,10 @@ class WorkflowEngineClient:
         self._close_transport_on_close = close_transport_on_close
         self._closed = False
         self._active_execution_id: Optional[str] = None
+
+    def map_task_failure(self, error: BaseException) -> TaskResult | None:
+        """Return task diagnostics for an A2A error, or delegate to the executor."""
+        return _map_a2a_task_failure(error)
 
     @classmethod
     def owning(cls, transport: A2ATransport, **kwargs) -> "WorkflowEngineClient":
@@ -230,9 +235,9 @@ class WorkflowEngineClient:
                 card, request, current_content, context_id, remote_task_id,
                 interaction, deadline,
             )
-            if result.task is not None and result.task.id:
-                interaction["remote_task_id"] = result.task.id
-            remote_task_id = self._validate_remote_identity(result, context_id, remote_task_id)
+            remote_task_id = self._validate_remote_identity(
+                result, context_id, remote_task_id or interaction.get("remote_task_id"),
+            )
             interaction["remote_task_id"] = remote_task_id
             if abort_sent:
                 interaction["terminal"] = result.is_terminal
@@ -448,7 +453,10 @@ class WorkflowEngineClient:
             # If an intermediary drops the connection afterwards, the task is still
             # pollable instead of having to be abandoned or cancelled.
             revealed = data.get("task_id")
-            if revealed:
+            observed_context = data.get("context_id")
+            known_task_id = interaction.get("remote_task_id")
+            if (revealed and observed_context in (None, "", context_id)
+                    and known_task_id in (None, revealed)):
                 interaction["remote_task_id"] = revealed
             self._forward_intermediate_event(event_type, {**data, "logical_task_id": request.task_id})
 

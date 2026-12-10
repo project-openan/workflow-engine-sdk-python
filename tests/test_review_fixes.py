@@ -53,7 +53,7 @@ from workflow_engine.client.credential_service import CustomAuthInterceptor
 from workflow_engine.client.env_file_loader import load_to_environ
 from workflow_engine.client.protocol_logger import log_request
 from workflow_engine.client.ssl_context import create_ssl_context
-from workflow_engine.core.failure_mapping import failure_to_task_result
+from workflow_engine.client import map_task_failure
 
 
 # ----------------------------------------------------------------------
@@ -391,7 +391,7 @@ def test_failure_mapping_walks_the_mro_for_a2a_error_subclasses():
         pass
 
     expected = A2A_ERROR_MAPPING[TaskNotFoundError]
-    result = failure_to_task_result(DerivedTaskNotFound("missing"))
+    result = map_task_failure(DerivedTaskNotFound("missing"))
     assert result.success is False
     assert result.error_code == f"a2a.{expected.reason.lower()}"
     assert result.error_details["reason"] == expected.reason
@@ -455,24 +455,22 @@ def test_registry_and_psop_http_timeouts_are_configurable():
         _http_timeout(0, 30)
 
 
-@pytest.mark.parametrize("options", [
-    {"crl_path": "unused.crl"},
-    {"client_cert_path": "unused.crt", "client_key_path": "unused.key"},
-    {"ca_certs_path": "unused-ca.crt"},
+@pytest.mark.parametrize(("options", "message"), [
+    ({"client_cert_path": "unused.crt"}, "Both client certificate and private key"),
+    ({"ssl_verify": False, "client_cert_path": "unused.crt", "client_key_path": "unused.key"},
+     "Plaintext gRPC cannot use mTLS"),
 ])
 @pytest.mark.asyncio
-async def test_explicit_tls_options_reject_unsupported_grpc_transport(options):
+async def test_invalid_grpc_tls_options_fail_before_sending(options, message):
     import httpx
 
     card = _card()
     card.supported_interfaces[0].protocol_binding = "GRPC"
+    card.supported_interfaces[0].url = "127.0.0.1:50051"
     async with httpx.AsyncClient() as client:
-        transport = A2ATransport([card], httpx_client=client, **options)
-        try:
-            with pytest.raises(ValueError, match="cannot be applied to GRPC"):
+        async with A2ATransport([card], httpx_client=client, **options) as transport:
+            with pytest.raises(ValueError, match=message):
                 transport.create_a2a_client(card)
-        finally:
-            await transport.close()
 
 
 @pytest.mark.asyncio
@@ -502,7 +500,7 @@ def test_standard_remote_error_envelope_matches_java_error_contract():
         },
     }, retry_after="30")
     assert remote is not None
-    result = failure_to_task_result(remote)
+    result = map_task_failure(remote)
     assert result.error_code == "a2a.authorization_denied"
     assert result.error_details["httpStatus"] == 403
     assert result.error_details["code"] == 403
@@ -517,7 +515,7 @@ def test_remote_error_without_reason_uses_http_status_fallback():
 
     remote = from_payload('{"error":{"code":429,"message":"slow down"}}')
     assert remote is not None
-    result = failure_to_task_result(remote)
+    result = map_task_failure(remote)
     assert result.error_code == "a2a.http.429"
     assert result.error_details == {"httpStatus": 429, "code": 429}
 
@@ -534,14 +532,14 @@ def test_http_and_sse_wrappers_retain_structured_remote_error():
         403, request=request, text=envelope, headers={"Retry-After": "60"},
     )
     http_error = httpx.HTTPStatusError("remote failure", request=request, response=response)
-    mapped_http = failure_to_task_result(http_error)
+    mapped_http = map_task_failure(http_error)
     assert mapped_http.error_code == "a2a.http.403"
     assert mapped_http.error_details["retryAfter"] == "60"
 
     sse_error = A2AClientError(f"SSE stream error event received: {envelope}")
     mapped_sse = find_in_exception(sse_error)
     assert mapped_sse is not None
-    assert failure_to_task_result(sse_error).error_code == "a2a.http.403"
+    assert map_task_failure(sse_error).error_code == "a2a.http.403"
 
 
 def test_sse_message_with_error_envelope_cannot_be_normalized_into_empty_event():
@@ -605,7 +603,7 @@ async def test_empty_transport_stream_fails_with_stable_error_code():
     try:
         with pytest.raises(EmptyA2AStreamError) as raised:
             await transport.consume_stream(EmptyClient(), object(), agent_name="agent")
-        result = failure_to_task_result(raised.value)
+        result = map_task_failure(raised.value)
         assert result.error_code == "a2a.empty_stream"
         assert not result.success
     finally:

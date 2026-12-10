@@ -1,5 +1,7 @@
 # Security Policy
 
+[简体中文](#中文)
+
 ## Supported Versions
 
 The latest published release and the current `main` branch receive security
@@ -21,3 +23,11 @@ within 90 days. Coordinated disclosure timing will be agreed with the reporter.
 - Full protocol payload logging is not intended for normal production use.
 - `.env`, credentials, private keys, and generated distributions are excluded
   from source control.
+
+## 中文
+
+安全修复覆盖最近发布版本与当前 `main`。为修复漏洞，预发布 API 可能调整。
+
+请通过 **security@openan.com** 私下提供问题描述、复现步骤、受影响版本及可能影响。材料请使用脱敏样例，将真实凭据和客户数据留在本地。项目争取在 48 小时内确认收到报告，并在 90 天内提供修复或缓解措施。公开时间与报告人协商。
+
+TLS 验证默认开启。密钥缺失或无效时，SDK 拒绝使用加密凭据。协议正文日志用于按需诊断。环境配置、凭据、私钥和生成的发布包应排除在版本控制之外。

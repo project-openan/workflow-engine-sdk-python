@@ -5,8 +5,7 @@
 
 """Shared low-level A2A communication layer.
 
-Single responsibility: own the httpx client, auth manager, agent-card
-map and the A2A response-stream consumer. This is the
+Own the A2A clients, authentication, channel lifecycle and agent-card lookup.\nWire event projection and result aggregation live in _stream_events. This is the
 shared base over which the two single-responsibility facades sit:
 
 * ``WorkflowEngineClient`` (engine_client.py) -- workflow task dispatch,
@@ -25,14 +24,14 @@ from loguru import logger
 import httpx
 
 # protobuf imports are always available (independent of a2a SDK)
-from google.protobuf.json_format import MessageToDict, MessageToJson
+from google.protobuf.json_format import MessageToJson
 from google.protobuf.struct_pb2 import Struct
 
 try:
     from a2a.client import ClientConfig, ClientFactory
     from a2a.types import (
         CancelTaskRequest, GetTaskRequest, ListTasksRequest, Message, Role,
-        SendMessageRequest, SubscribeToTaskRequest, TaskState,
+        SendMessageRequest, SubscribeToTaskRequest,
     )
     _A2A_AVAILABLE = True
 except ImportError:
@@ -45,11 +44,9 @@ from workflow_engine.client.protocol_interceptor import ProtocolLoggingIntercept
 from workflow_engine.client.sse_normalization import apply_sse_normalization
 from workflow_engine.client.agentcard_normalizer import normalize_agent_dict
 from workflow_engine.client.transport_activity import install_activity_hook
-from workflow_engine.control.control_points import EventType
-from workflow_engine.core.models import (
-    A2AStreamEvent, MessageContent, ReceivedArtifact, ReceivedMessage,
-    SendMessageResult,
-)
+from workflow_engine.client import _stream_events
+from workflow_engine.client._grpc_channels import GrpcChannels
+from workflow_engine.core.models import MessageContent, SendMessageResult
 from workflow_engine.client.auth_provider import AuthProvider
 
 # Apply SSE response normalization once at import time.
@@ -118,9 +115,8 @@ class A2ATransport:
         self._context_id = str(uuid.uuid4())
         self._auth_provider = auth_provider
         self._preferred_protocol = preferred_protocol
-        self._explicit_tls_options = bool(
-            ca_certs_path or client_cert_path or client_key_path
-            or client_key_password or crl_path
+        self._grpc_channels = GrpcChannels(
+            ssl_verify, ca_certs_path, client_cert_path, client_key_path, client_key_password, crl_path,
         )
         logger.info(
             f"[Transport] Initialized with {len(self._card_map)} agent(s), "
@@ -314,20 +310,13 @@ class A2ATransport:
             [iface.protocol_binding for iface in interfaces]
             or ["HTTP+JSON", "JSONRPC"]
         )
-        if self._explicit_tls_options and protocol_bindings[0].upper() not in {
-            "HTTP+JSON", "JSONRPC",
-        }:
-            raise ValueError(
-                f"TLS/mTLS/CRL options cannot be applied to {protocol_bindings[0]} "
-                f"for {agent_card.name}; select an HTTP protocol or configure "
-                "that protocol's TLS transport explicitly"
-            )
         streaming = (
             agent_card.capabilities.streaming if agent_card.capabilities else False
         )
         config = ClientConfig(
             httpx_client=self._httpx_client,
             supported_protocol_bindings=protocol_bindings,
+            grpc_channel_factory=self._grpc_channels.channel_for,
             streaming=streaming,
         )
         interceptors = self._auth_manager.get_interceptors(agent_card.name)
@@ -382,186 +371,19 @@ class A2ATransport:
         agent_name: str = "",
     ):
         """Reduce a response stream to its final task and structured evidence."""
-        # A ``task`` stream event carries a FULL task snapshot, so its artifact
-        # text must replace -- never accumulate -- or every update would append
-        # the same artifact text again. Standalone ``message`` events are
-        # genuinely incremental, so their text accumulates separately. The final
-        # text is assembled from the merged artifact map, which also covers
-        # streams that deliver content only through ``artifact_update`` events.
-        message_text = None
-        last_task_result = None
-        last_metadata_dict: Dict[str, Any] = {}
-        task_state = ""
-        standalone_messages: Dict[str, ReceivedMessage] = {}
-        task_artifacts: Dict[str, ReceivedArtifact] = {}
-        task_status_message = None
-        received_any_event = False
-
+        result = _stream_events.StreamResult(deduplicate_messages=True)
+        received_event = False
         async for response in client.send_message(send_req):
+            received_event = True
             self.log_response_event(agent_name, response)
-            has_task = response.HasField("task")
-            has_message = response.HasField("message")
-            has_status = response.HasField("status_update")
-            has_artifact = response.HasField("artifact_update")
-            if not (has_task or has_message or has_status or has_artifact):
-                from workflow_engine.client.remote_error import EmptyA2AStreamError
-
-                raise EmptyA2AStreamError("A2A response stream contained an empty event")
-            received_any_event = True
-
-            if has_task:
-                task = response.task
-                state = self._extract_task_state(task)
-                logger.info(f"[Transport] Received StreamResponse with task: state={state or None}")
-                last_task_result = task
-                task_state = state or task_state
-                last_metadata_dict = self._merge_task_metadata(task, last_metadata_dict)
-                task_status_message = self._message_content(task.status.message)
-                task_artifacts = {
-                    artifact.artifact_id: self._received_artifact(artifact)
-                    for artifact in task.artifacts
-                }
+            for kind, event in result.send_events(response, agent_name):
                 if on_intermediate is not None:
-                    is_final = task_state in (
-                        "TASK_STATE_COMPLETED", "TASK_STATE_FAILED",
-                        "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
-                    )
-                    on_intermediate(EventType.AGENT_STATUS_UPDATE, {
-                        "agent": agent_name,
-                        # Carried so a caller can remember the remote task identity
-                        # before the stream ends: if an intermediary drops the
-                        # connection mid-flight, the task can still be polled
-                        # instead of being abandoned or cancelled.
-                        "task_id": getattr(task, "id", "") or "",
-                        "state": task_state,
-                        "is_final": is_final,
-                        "text": self._text_from_artifacts(task_artifacts)
-                        or message_text or "",
-                        "metadata": dict(last_metadata_dict) if last_metadata_dict else {},
-                    })
-                    # Emit artifact update events for each artifact in the task
-                    for art in (task.artifacts or []):
-                        art_text = ""
-                        for part in (art.parts or []):
-                            if part.text:
-                                art_text += part.text
-                        art_meta = {}
-                        am = getattr(art, "metadata", None)
-                        if am:
-                            if isinstance(am, dict):
-                                art_meta = am
-                            else:
-                                try:
-                                    art_meta = MessageToDict(am, preserving_proto_field_name=True)
-                                except Exception:
-                                    pass
-                        on_intermediate(EventType.AGENT_ARTIFACT_UPDATE, {
-                            "agent": agent_name,
-                            "artifact_id": getattr(art, "artifact_id", "") or "",
-                            "artifact_name": getattr(art, "name", "") or "",
-                            "append": getattr(art, "append", False),
-                            "last_chunk": getattr(art, "last_chunk", True),
-                            "text": art_text,
-                            "metadata": art_meta,
-                        })
-            elif has_message:
-                logger.info("[Transport] Received StreamResponse with message")
-                msg = response.message
-                msg_text = self._extract_message_text(msg, None)
-                message_text = self._extract_message_text(msg, message_text)
-                standalone_messages[msg.message_id] = ReceivedMessage(
-                    message=self._message_content(msg)
-                )
-                msg_role = ""
-                try:
-                    msg_role = type(msg).Role.Name(msg.role)
-                except Exception:
-                    msg_role = str(getattr(msg, "role", ""))
-                msg_meta = {}
-                mm = getattr(msg, "metadata", None)
-                if mm:
-                    if isinstance(mm, dict):
-                        msg_meta = mm
-                    else:
-                        try:
-                            msg_meta = MessageToDict(mm, preserving_proto_field_name=True)
-                        except Exception:
-                            pass
-                if on_intermediate is not None:
-                    on_intermediate(EventType.AGENT_MESSAGE_EVENT, {
-                        "agent": agent_name,
-                        "role": msg_role,
-                        "text": msg_text or "",
-                        "metadata": msg_meta,
-                    })
-
-            elif has_status:
-                update = response.status_update
-                task_state = TaskState.Name(update.status.state) if update.status.state else task_state
-                task_status_message = self._message_content(update.status.message)
-                if on_intermediate is not None:
-                    on_intermediate(EventType.AGENT_STATUS_UPDATE, {
-                        "agent": agent_name,
-                        "state": task_state,
-                        "is_final": task_state in (
-                            "TASK_STATE_COMPLETED", "TASK_STATE_FAILED",
-                            "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
-                        ),
-                        "text": self._extract_message_text(update.status.message, None) or "",
-                        "metadata": self._struct_dict(update.metadata),
-                    })
-
-            elif has_artifact:
-                update = response.artifact_update
-                artifact = self._received_artifact(update.artifact)
-                chunk_text = self._text_from_artifacts({artifact.artifact_id: artifact})
-                previous = task_artifacts.get(artifact.artifact_id)
-                if getattr(update, "append", False) and previous is not None:
-                    artifact = ReceivedArtifact(
-                        artifact_id=artifact.artifact_id,
-                        name=artifact.name or previous.name,
-                        description=artifact.description or previous.description,
-                        parts=previous.parts + artifact.parts,
-                        metadata={**dict(previous.metadata), **dict(artifact.metadata)},
-                        extensions=artifact.extensions or previous.extensions,
-                    )
-                task_artifacts[artifact.artifact_id] = artifact
-                if on_intermediate is not None:
-                    on_intermediate(EventType.AGENT_ARTIFACT_UPDATE, {
-                        "agent": agent_name,
-                        "artifact_id": artifact.artifact_id,
-                        "artifact_name": artifact.name,
-                        "append": getattr(update, "append", False),
-                        "last_chunk": getattr(update, "last_chunk", False),
-                        "text": chunk_text or "",
-                        "metadata": dict(artifact.metadata),
-                    })
-
-        if not received_any_event:
+                    on_intermediate(kind, event)
+        if not received_event:
             from workflow_engine.client.remote_error import EmptyA2AStreamError
 
             raise EmptyA2AStreamError("A2A response stream ended without an event")
-
-        received = list(standalone_messages.values())
-        if last_task_result is not None or task_artifacts or task_status_message is not None:
-            received.append(ReceivedMessage(
-                message=task_status_message,
-                task_metadata=self._extract_task_metadata(last_task_result)
-                if last_task_result is not None else {},
-                artifacts=tuple(task_artifacts.values()),
-            ))
-        failure_code, failure_message = self._failure_from_state(
-            task_state, task_status_message,
-        )
-        return SendMessageResult(
-            text=self._text_from_artifacts(task_artifacts) or message_text or "",
-            task=last_task_result,
-            metadata=last_metadata_dict,
-            task_state=task_state,
-            failure_code=failure_code,
-            failure_message=failure_message,
-            received_messages=tuple(received),
-        )
+        return result.result()
 
     @staticmethod
     def log_response_event(agent_name: str, response) -> None:
@@ -579,56 +401,7 @@ class A2ATransport:
             A2ATransport._log_response_payload(agent_name, event_type, payload)
             return
 
-    @classmethod
-    def parse_stream_event(cls, response) -> A2AStreamEvent:
-        """Convert one A2A SDK response to the engine's public stream model."""
-        if response.HasField("task"):
-            task = response.task
-            state = cls._extract_task_state(task)
-            return A2AStreamEvent(
-                event_type="task",
-                task_id=task.id,
-                context_id=task.context_id,
-                task_state=state,
-                is_final=cls._is_terminal_state(state),
-                message=cls._message_content(task.status.message),
-                artifacts=tuple(cls._received_artifact(item) for item in task.artifacts),
-                metadata=cls._extract_task_metadata(task),
-            )
-        if response.HasField("message"):
-            message = response.message
-            return A2AStreamEvent(
-                event_type="message",
-                task_id=message.task_id,
-                context_id=message.context_id,
-                message=cls._message_content(message),
-                metadata=cls._struct_dict(message.metadata),
-            )
-        if response.HasField("status_update"):
-            update = response.status_update
-            state = (
-                TaskState.Name(update.status.state)
-                if update.status.state else ""
-            )
-            return A2AStreamEvent(
-                event_type="status_update",
-                task_id=update.task_id,
-                context_id=update.context_id,
-                task_state=state,
-                is_final=cls._is_terminal_state(state),
-                message=cls._message_content(update.status.message),
-                metadata=cls._struct_dict(update.metadata),
-            )
-        if response.HasField("artifact_update"):
-            update = response.artifact_update
-            return A2AStreamEvent(
-                event_type="artifact_update",
-                task_id=update.task_id,
-                context_id=update.context_id,
-                artifacts=(cls._received_artifact(update.artifact),),
-                metadata=cls._struct_dict(update.metadata),
-            )
-        raise ValueError("A2A stream response contains no supported payload")
+    parse_stream_event = staticmethod(_stream_events.parse_stream_event)
 
     @staticmethod
     def _log_response_payload(agent_name: str, event_type: str, payload) -> None:
@@ -646,138 +419,16 @@ class A2ATransport:
     # Parsing helpers (static)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _struct_dict(value) -> Dict[str, Any]:
-        if not value:
-            return {}
-        if isinstance(value, dict):
-            return dict(value)
-        return MessageToDict(value, preserving_proto_field_name=True)
+    _struct_dict = staticmethod(_stream_events._struct_dict)
 
-    @classmethod
-    def _message_content(cls, message) -> Optional[MessageContent]:
-        if message is None or not getattr(message, "parts", None):
-            return None
-        return MessageContent(
-            parts=tuple(message.parts),
-            metadata=cls._struct_dict(getattr(message, "metadata", None)),
-            extensions=frozenset(getattr(message, "extensions", ()) or ()),
-        )
+    _message_content = staticmethod(_stream_events._message_content)
 
-    @classmethod
-    def _received_artifact(cls, artifact) -> ReceivedArtifact:
-        return ReceivedArtifact(
-            artifact_id=getattr(artifact, "artifact_id", "") or "",
-            name=getattr(artifact, "name", "") or "",
-            description=getattr(artifact, "description", "") or "",
-            parts=tuple(getattr(artifact, "parts", ()) or ()),
-            metadata=cls._struct_dict(getattr(artifact, "metadata", None)),
-            extensions=tuple(getattr(artifact, "extensions", ()) or ()),
-        )
 
-    @staticmethod
-    def _merge_task_metadata(task, current: Dict[str, Any]) -> Dict[str, Any]:
-        """Merge task-level AND each artifact's metadata into the result map."""
-        result = dict(current) if current else {}
-        md = task.metadata
-        if md:
-            if isinstance(md, dict):
-                result.update(md)
-            else:
-                try:
-                    result.update(MessageToDict(md, preserving_proto_field_name=True))
-                except Exception:
-                    pass
-        artifacts = task.artifacts if hasattr(task, "artifacts") else None
-        if artifacts:
-            for artifact in artifacts:
-                am = getattr(artifact, "metadata", None)
-                if am:
-                    if isinstance(am, dict):
-                        result.update(am)
-                    else:
-                        try:
-                            result.update(MessageToDict(am, preserving_proto_field_name=True))
-                        except Exception:
-                            pass
-        return result
 
-    @staticmethod
-    def _extract_task_text(task, current_text: Optional[str]) -> Optional[str]:
-        if not task.artifacts:
-            return current_text
-        for artifact in task.artifacts:
-            if artifact.parts:
-                for part in artifact.parts:
-                    if part.text:
-                        current_text = (current_text or "") + part.text
-        return current_text
+    _extract_task_state = staticmethod(_stream_events._extract_task_state)
 
-    @staticmethod
-    def _text_from_artifacts(task_artifacts) -> Optional[str]:
-        """Concatenate the text of a merged artifact map in first-seen order.
 
-        Reading the merged map instead of one event's payload keeps snapshot and
-        ``artifact_update`` streams on the same code path, so an agent that only
-        streams artifacts still produces response text.
-        """
-        text: Optional[str] = None
-        for artifact in task_artifacts.values():
-            for part in artifact.parts or ():
-                if getattr(part, "text", ""):
-                    text = (text or "") + part.text
-        return text
-
-    @staticmethod
-    def _extract_task_state(task) -> str:
-        if not (task.status and task.status.state):
-            return ""
-        try:
-            return TaskState.Name(task.status.state)
-        except Exception:
-            return str(task.status.state)
-
-    @staticmethod
-    def _is_terminal_state(state: str) -> bool:
-        return state in {
-            "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED",
-            "TASK_STATE_REJECTED",
-        }
-
-    @classmethod
-    def _failure_from_state(cls, state: str, message: Optional[MessageContent] = None):
-        codes = {
-            "TASK_STATE_FAILED": "a2a.task_failed",
-            "TASK_STATE_CANCELED": "a2a.task_canceled",
-            "TASK_STATE_REJECTED": "a2a.task_rejected",
-        }
-        code = codes.get(state)
-        if code is None:
-            return None, None
-        text = ""
-        if message is not None:
-            for part in message.parts:
-                if getattr(part, "text", ""):
-                    text += part.text
-        return code, text or state
-
-    @staticmethod
-    def _extract_task_metadata(task) -> Dict[str, Any]:
-        if not task.metadata:
-            return {}
-        md = task.metadata
-        if isinstance(md, dict):
-            return md
-        return MessageToDict(md, preserving_proto_field_name=True)
-
-    @staticmethod
-    def _extract_message_text(message, current_text: Optional[str]) -> Optional[str]:
-        if not message.parts:
-            return current_text
-        for part in message.parts:
-            if part.text:
-                current_text = (current_text or "") + part.text
-        return current_text
+    _failure_from_state = staticmethod(_stream_events._failure_from_state)
 
     @staticmethod
     def get_extension_uris(agent_card) -> List[str]:
@@ -819,25 +470,7 @@ class A2ATransport:
     def _client_for(self, agent_name: str):
         return self.client_for(agent_name)
 
-    @classmethod
-    def _result_from_task(cls, task) -> SendMessageResult:
-        state = cls._extract_task_state(task)
-        status_message = cls._message_content(task.status.message)
-        failure_code, failure_message = cls._failure_from_state(state, status_message)
-        received = ReceivedMessage(
-            message=status_message,
-            task_metadata=cls._extract_task_metadata(task),
-            artifacts=tuple(cls._received_artifact(artifact) for artifact in task.artifacts),
-        )
-        return SendMessageResult(
-            text=cls._extract_task_text(task, None) or "",
-            task=task,
-            metadata=cls._extract_task_metadata(task),
-            task_state=state,
-            failure_code=failure_code,
-            failure_message=failure_message,
-            received_messages=(received,),
-        )
+    _result_from_task = staticmethod(_stream_events._result_from_task)
 
     async def get_task(self, agent_name: str, task_id: str) -> SendMessageResult:
         task = await self._client_for(agent_name).get_task(GetTaskRequest(id=task_id))
@@ -863,88 +496,13 @@ class A2ATransport:
         event_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> SendMessageResult:
         client = self._client_for(agent_name)
-        task = None
-        metadata: Dict[str, Any] = {}
-        state = ""
-        message_text = None
-        standalone: list[ReceivedMessage] = []
-        task_artifacts: Dict[str, ReceivedArtifact] = {}
-        task_status_message = None
+        result = _stream_events.StreamResult(deduplicate_messages=False)
         async for response in client.subscribe(SubscribeToTaskRequest(id=task_id)):
             self.log_response_event(agent_name, response)
-            if response.HasField("task"):
-                # Full task snapshot: rebuild rather than append, exactly as
-                # consume_stream does. The previous implementation replaced the
-                # whole `received` list here, silently dropping every standalone
-                # message observed before this event.
-                task = response.task
-                state = self._extract_task_state(task)
-                metadata = self._merge_task_metadata(task, metadata)
-                task_status_message = self._message_content(task.status.message)
-                task_artifacts = {
-                    artifact.artifact_id: self._received_artifact(artifact)
-                    for artifact in task.artifacts
-                }
-                event = {"agent": agent_name, "type": "task", "state": state}
-            elif response.HasField("message"):
-                message = response.message
-                message_text = self._extract_message_text(message, message_text)
-                standalone.append(ReceivedMessage(message=self._message_content(message)))
-                event = {
-                    "agent": agent_name, "type": "message",
-                    "text": self._extract_message_text(message, None) or "",
-                }
-            elif response.HasField("status_update"):
-                update = response.status_update
-                state = (
-                    TaskState.Name(update.status.state)
-                    if update.status.state else state
-                )
-                task_status_message = self._message_content(update.status.message)
-                event = {"agent": agent_name, "type": "status", "state": state}
-            elif response.HasField("artifact_update"):
-                update = response.artifact_update
-                artifact = self._received_artifact(update.artifact)
-                previous = task_artifacts.get(artifact.artifact_id)
-                if getattr(update, "append", False) and previous is not None:
-                    artifact = ReceivedArtifact(
-                        artifact_id=artifact.artifact_id,
-                        name=artifact.name or previous.name,
-                        description=artifact.description or previous.description,
-                        parts=previous.parts + artifact.parts,
-                        metadata={**dict(previous.metadata), **dict(artifact.metadata)},
-                        extensions=artifact.extensions or previous.extensions,
-                    )
-                task_artifacts[artifact.artifact_id] = artifact
-                event = {
-                    "agent": agent_name, "type": "artifact",
-                    "artifact_id": artifact.artifact_id,
-                }
-            else:
-                event = {"agent": agent_name, "type": "update"}
+            event = result.subscription_event(response, agent_name)
             if event_callback is not None:
                 event_callback(event)
-
-        received = list(standalone)
-        if task is not None or task_artifacts or task_status_message is not None:
-            received.append(ReceivedMessage(
-                message=task_status_message,
-                task_metadata=self._extract_task_metadata(task)
-                if task is not None else {},
-                artifacts=tuple(task_artifacts.values()),
-            ))
-        failure_code, failure_message = self._failure_from_state(
-            state, task_status_message,
-        )
-        return SendMessageResult(
-            text=self._text_from_artifacts(task_artifacts) or message_text or "",
-            task=task,
-            metadata=metadata,
-            task_state=state,
-            failure_code=failure_code,
-            failure_message=failure_message,
-            received_messages=tuple(received),
-        )
+        return result.result()
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -954,9 +512,13 @@ class A2ATransport:
         if self._closed:
             return
         self._closed = True
-        if self._httpx_client and self._owns_httpx_client:
-            logger.info("[Transport] Closing httpx client")
-            await self._httpx_client.aclose()
+        self._a2a_clients.clear()
+        try:
+            await self._grpc_channels.close()
+        finally:
+            if self._httpx_client and self._owns_httpx_client:
+                logger.info("[Transport] Closing httpx client")
+                await self._httpx_client.aclose()
 
     async def __aenter__(self):
         return self

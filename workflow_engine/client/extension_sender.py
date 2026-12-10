@@ -17,6 +17,7 @@ from typing import Callable, Optional
 
 from loguru import logger
 
+from workflow_engine.client import _stream_events
 from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.extensions import A2ATExtension
 from workflow_engine.client.transport_activity import bind_activity_listener
@@ -405,25 +406,23 @@ class ExtensionSender:
 
     def _incremental_result(self, response):
         if response.HasField("task"):
-            result = self._transport._result_from_task(response.task)
+            result = _stream_events._result_from_task(response.task)
             return result, result.received_messages[0]
         if response.HasField("message"):
             received = ReceivedMessage(
-                message=self._transport._message_content(response.message)
+                message=_stream_events._message_content(response.message)
             )
             return SendMessageResult(received_messages=(received,)), received
         if response.HasField("status_update"):
             update = response.status_update
-            message = self._transport._message_content(update.status.message)
-            state = self._transport._extract_task_state(
-                type("TaskView", (), {"status": update.status})()
-            )
-            failure_code, failure_message = self._transport._failure_from_state(
+            message = _stream_events._message_content(update.status.message)
+            state = _stream_events._extract_task_state(update)
+            failure_code, failure_message = _stream_events._failure_from_state(
                 state, message,
             )
             received = ReceivedMessage(
                 message=message,
-                task_metadata=self._transport._struct_dict(update.metadata),
+                task_metadata=_stream_events._struct_dict(update.metadata),
             )
             return SendMessageResult(
                 task_state=state,
@@ -433,9 +432,9 @@ class ExtensionSender:
             ), received
         if response.HasField("artifact_update"):
             update = response.artifact_update
-            artifact = self._transport._received_artifact(update.artifact)
+            artifact = _stream_events._received_artifact(update.artifact)
             received = ReceivedMessage(
-                task_metadata=self._transport._struct_dict(update.metadata),
+                task_metadata=_stream_events._struct_dict(update.metadata),
                 artifacts=(artifact,),
             )
             return SendMessageResult(received_messages=(received,)), received

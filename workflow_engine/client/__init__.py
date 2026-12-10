@@ -18,6 +18,7 @@
 
 from workflow_engine.client.engine_client import WorkflowEngineClient
 from workflow_engine.client.a2a_transport import A2ATransport
+from workflow_engine.client._failure_mapping import map_task_failure
 from workflow_engine.client.extension_sender import (
     ExtensionSender, NotificationHeartbeat, NotificationSubscription,
 )
@@ -39,7 +40,7 @@ from workflow_engine.client.protocol_logger import (
 from workflow_engine.client.stub_engine_client import StubWorkflowEngineClient
 
 __all__ = [
-    "WorkflowEngineClient", "A2ATransport", "ExtensionSender",
+    "WorkflowEngineClient", "A2ATransport", "ExtensionSender", "map_task_failure",
     "NotificationHeartbeat", "NotificationSubscription", "AuthManager",
     "create_ssl_context", "AgentCredentialService", "AgentAuthManager",
     "CustomAuthInterceptor", "ExtensionInterceptor", "normalize_agent_dict",

@@ -17,6 +17,11 @@
 
 
 from workflow_engine.registry.registry_client import RegistryClient, load_psop, search_psop
-from workflow_engine.registry.http_auth import BearerAuth, HttpAuthProvider, OrchestrationAccountAuth
+from workflow_engine.registry.http_auth import (
+    BearerAuth, HttpAuthProvider, HttpHeaderProvider, OrchestrationAccountAuth,
+)
 
-__all__ = ["RegistryClient", "load_psop", "search_psop", "BearerAuth", "HttpAuthProvider", "OrchestrationAccountAuth"]
+__all__ = [
+    "RegistryClient", "load_psop", "search_psop", "BearerAuth", "HttpHeaderProvider", "HttpAuthProvider",
+    "OrchestrationAccountAuth",
+]

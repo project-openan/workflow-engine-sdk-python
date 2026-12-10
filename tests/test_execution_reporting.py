@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from workflow_engine.observation._credentials import _Credential, _ProviderCredential, _on_host_loop
 from workflow_engine.observation import (
     CenterExecutionReporting,
     INSTANCE_VARIABLE,
@@ -25,7 +26,6 @@ from workflow_engine.observation import (
     RECEIVE_WINDOW,
     SPOOL_VARIABLE,
     ExecutionReporter,
-    _ProviderCredential,
     default_spool,
 )
 from workflow_engine.observation_content import ContentCapture
@@ -1133,9 +1133,12 @@ def test_a_reporting_session_is_off_without_an_identity(tmp_path, monkeypatch):
         reporting.close()
 
 
-def test_a_new_identity_replaces_the_sessions_reporter(tmp_path, monkeypatch):
+def test_changed_identity_keeps_existing_runs_reportable(tmp_path, monkeypatch):
+    delivered = []
+
     def center(request):
         events = _batch(request)
+        delivered.extend(events)
         return _ack(events, events[-1]["seq"])
 
     client = httpx.Client
@@ -1144,12 +1147,24 @@ def test_a_new_identity_replaces_the_sessions_reporter(tmp_path, monkeypatch):
     base = ENDPOINT.rsplit("/api/v1/", 1)[0]
     reporting = CenterExecutionReporting(base, "token-value", spool=tmp_path)
     try:
-        first = reporting.for_psop(_reporting_identity())
+        workflow = _reporting_identity()
+        first = reporting.for_psop(workflow)
+        runs = [first.begin(workflow, str(uuid4())) for _ in range(2)]
         other = reporting.for_psop(_reporting_identity(source="urn:openan:host:identity-" + "f" * 64))
-        assert other is not None and other is not first
-        assert reporting.active_reporter() is other
+        for run in runs:
+            run.finish("succeeded")
+        assert other is None
+        assert reporting.active_reporter() is first
+        assert reporting.for_psop(workflow) is first
+        assert all(first.await_delivery(run.execution_id, 5) for run in runs)
     finally:
         reporting.close()
+    for run in runs:
+        events = [event for event in delivered if event["subject"] == run.execution_id]
+        assert [event["type"] for event in events] == [
+            PREFIX + "execution.started.v1", PREFIX + "execution.finished.v1",
+        ]
+        assert [event["seq"] for event in events] == ["1", "2"]
 
 @pytest.mark.asyncio
 async def test_an_async_auth_provider_is_asked_for_its_headers(tmp_path, monkeypatch):
@@ -1520,7 +1535,7 @@ def _run_with_steps(reporter, execution_id=None):
 
 def test_a_vanished_event_file_is_skipped_when_loading_a_batch(tmp_path, monkeypatch):
     """A spooled event deleted between listing and reading costs only itself, never the batch."""
-    from workflow_engine.observation import _Batch
+    from workflow_engine.observation._delivery import _Batch
 
     folder = tmp_path / "run"
     folder.mkdir()
@@ -1544,7 +1559,7 @@ def test_a_vanished_event_file_is_skipped_when_loading_a_batch(tmp_path, monkeyp
 
 def test_a_batch_stops_at_the_bytes_limit(tmp_path, monkeypatch):
     """One request carries a bounded amount: later events wait for the next batch."""
-    from workflow_engine.observation import _Batch
+    from workflow_engine.observation._delivery import _Batch
 
     folder = tmp_path / "run"
     folder.mkdir()
@@ -1954,8 +1969,6 @@ def test_a_closed_session_offers_no_reporter(tmp_path, monkeypatch):
 
 def test_the_credential_contract_cannot_be_answered_silently():
     """The adapter must be given something that authenticates: it never sends an empty header set."""
-    from workflow_engine.observation import _Credential
-
     credential = _Credential()
     with pytest.raises(NotImplementedError):
         credential.headers()
@@ -1965,8 +1978,6 @@ def test_the_credential_contract_cannot_be_answered_silently():
 
 def test_an_async_provider_cannot_be_asked_without_the_hosts_event_loop():
     """A provider that only answers on a loop is not guessed at from the sender thread."""
-    from workflow_engine.observation import _on_host_loop
-
     with pytest.raises(RuntimeError, match="needs the host's event loop"):
         _on_host_loop(lambda: None, None)
 
@@ -2013,3 +2024,80 @@ def test_a_gap_is_only_declared_for_an_ordinary_event_the_center_named(tmp_path,
     declared = [event for batch in attempts for event in batch
                 if event["type"] == PREFIX + "execution.gap.declared.v1"]
     assert declared == []
+
+
+
+def test_reporter_finishes_once_and_ignores_events_after_the_terminal(tmp_path, monkeypatch):
+    received = []
+
+    def center(request):
+        events = _batch(request)
+        received.extend(events)
+        return _ack(events, events[-1]["seq"])
+
+    reporter = _reporter(tmp_path, monkeypatch, center)
+    try:
+        run = reporter.begin(_steps_workflow(), str(uuid4()))
+        run.finish("succeeded")
+        run.observe("step_start", {"step": "diagnose"})
+        run.finish("failed")
+        assert reporter.await_delivery(run.execution_id, 5)
+    finally:
+        assert reporter.close()
+
+    assert [event["type"] for event in received] == [
+        PREFIX + "execution.started.v1",
+        PREFIX + "execution.finished.v1",
+    ]
+    assert received[-1]["data"]["outcome"] == "succeeded"
+
+
+def test_reporter_renders_structured_terminal_artifact_like_java(tmp_path, monkeypatch):
+    from a2a.types import Part
+    from google.protobuf.struct_pb2 import Value
+
+    from workflow_engine import ReceivedArtifact, ReceivedMessage
+
+    received = []
+
+    def center(request):
+        events = _batch(request)
+        received.extend(events)
+        return _ack(events, events[-1]["seq"])
+
+    report = _reporter(tmp_path, monkeypatch, center, capture=ContentCapture.summaries())
+    payload = Value()
+    payload.struct_value.update({"diagnosis": "firmware fault"})
+    evidence = ReceivedMessage(artifacts=(ReceivedArtifact(
+        artifact_id="diagnosis", parts=(Part(data=payload),),
+    ),))
+    try:
+        run = report.begin(_steps_workflow(), str(uuid4()))
+        identity = {"step": "diagnose", "subtask_index": 0, "task_id": "task-1", "agent": "worker"}
+        run.observe("task_request", identity)
+        run.observe("agent_response", {**identity, "received_messages": (evidence,)})
+        run.observe("task_response", {**identity, "status": "success"})
+        run.finish("succeeded")
+        assert report.await_delivery(run.execution_id, 5)
+    finally:
+        assert report.close()
+
+    progress = next(event["data"] for event in received if event["type"] == PREFIX + "task.progressed.v1")
+    finished = next(event["data"] for event in received if event["type"] == PREFIX + "task.finished.v1")
+    assert json.loads(progress["summary"]) == {"diagnosis": "firmware fault"}
+    assert "firmware fault" in finished["result"]["summary"]
+    assert "outputs" not in finished["result"]
+
+
+
+def test_reporting_package_preserves_existing_imports():
+    import workflow_engine
+    from workflow_engine import observation
+    from workflow_engine import observation_content, observation_spool
+    from workflow_engine.observation import content, spool
+
+    assert workflow_engine.ExecutionReporter is observation.ExecutionReporter
+    assert workflow_engine.CenterExecutionReporting is observation.CenterExecutionReporting
+    assert observation.ContentCapture is content.ContentCapture is observation_content.ContentCapture
+    assert spool.SpoolInUseError is observation_spool.SpoolInUseError
+    assert spool.SpoolLease is observation_spool.SpoolLease

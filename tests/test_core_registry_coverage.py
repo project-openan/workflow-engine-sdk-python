@@ -32,6 +32,7 @@ from workflow_engine.core.models import (
     UpstreamStepResult, Workflow, WorkflowStep,
 )
 from workflow_engine.core.workflow_validator import find_workflow_errors, validate_workflow
+from workflow_engine.client import map_task_failure
 from workflow_engine.core.failure_mapping import failure_to_task_result
 from workflow_engine.core.context_builder import ContextBuilder
 from workflow_engine.core.executor import WorkflowExecutor
@@ -1222,7 +1223,7 @@ class TestFailureMapping:
         """
         from workflow_engine.client.remote_error import EmptyA2AStreamError
 
-        result = failure_to_task_result(EmptyA2AStreamError("no events"))
+        result = map_task_failure(EmptyA2AStreamError("no events"))
         assert result.error_code == "a2a.empty_stream"
         assert "no events" in result.error
 
@@ -1240,7 +1241,7 @@ class TestFailureMapping:
             http_status=503, code=503, message="service overloaded",
             reason="UNAVAILABLE", domain="a2a-protocol.org",
         )
-        result = failure_to_task_result(error)
+        result = map_task_failure(error)
         assert not result.success
         assert result.error_code == "a2a.unavailable"
         assert "service overloaded" in result.error

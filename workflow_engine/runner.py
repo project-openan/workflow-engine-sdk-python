@@ -39,7 +39,7 @@ from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.engine_client import WorkflowEngineClient
 from workflow_engine.client.sensitive_data import redact
 from workflow_engine.control.control_points import ControlPoint, EventCallback
-from workflow_engine.core.executor import WorkflowExecutor
+from workflow_engine.core.executor import WorkflowExecutionClient, WorkflowExecutor
 from workflow_engine.core.models import ExecutionResult, Workflow
 
 
@@ -116,7 +116,7 @@ async def execute_psop(
     agent_cards: list,
     control_point: ControlPoint,
     *,
-    engine_client: Optional[WorkflowEngineClient] = None,
+    engine_client: WorkflowExecutionClient | None = None,
     runtime_intent: str = "",
     lang: str = "zh",
     credentials_config: Optional[Union[str, dict]] = None,
@@ -173,8 +173,8 @@ async def execute_psop(
         workflow = psop
 
     emitter = _EventEmitter()
-    owns_client = engine_client is None
-    if owns_client:
+    owned_client: WorkflowEngineClient | None = None
+    if engine_client is None:
         transport = A2ATransport(
             agent_cards=agent_cards,
             credentials_config=credentials_config,
@@ -189,11 +189,12 @@ async def execute_psop(
             send_timeout_seconds=send_timeout_seconds,
             task_poll_interval_seconds=task_poll_interval_seconds,
         )
-        engine_client = WorkflowEngineClient.owning(
+        owned_client = WorkflowEngineClient.owning(
             transport,
             event_callback=emitter,
             max_negotiation_exchanges=max_negotiation_exchanges,
         )
+        engine_client = owned_client
     executor = WorkflowExecutor(
         workflow=workflow,
         control_point=control_point,
@@ -231,9 +232,9 @@ async def execute_psop(
             logger.error(f"[execute_psop] Execution failed: {error}")
             result = ExecutionResult(success=False, error=error)
         finally:
-            if owns_client:
+            if owned_client is not None:
                 try:
-                    await engine_client.close()
+                    await owned_client.close()
                 except Exception:
                     pass
 

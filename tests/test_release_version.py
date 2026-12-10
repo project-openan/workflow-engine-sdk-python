@@ -5,6 +5,7 @@
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
@@ -32,3 +33,38 @@ def test_sdist_ships_only_the_package():
     assert "prune tests" in manifest
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     assert 'include = ["workflow_engine*"]' in pyproject
+
+def test_release_licensing_uses_the_full_text_and_preserves_attribution():
+    root = Path(__file__).resolve().parents[1]
+    license_text = (root / "LICENSE").read_text(encoding="utf-8")
+    assert "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION" in license_text
+    assert "END OF TERMS AND CONDITIONS" in license_text
+    assert "Copyright 2026 Huawei Technologies Co., Ltd." in (root / "NOTICE").read_text(encoding="utf-8")
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert set(config["project"]["license-files"]) == {"LICENSE", "NOTICE"}
+
+
+def test_build_floor_supports_license_metadata():
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    backend = Requirement(config["build-system"]["requires"][0])
+    assert backend.name == "setuptools"
+    assert Version("77.0.3") in backend.specifier
+    assert Version("76.9") not in backend.specifier
+
+
+def test_sample_dependencies_include_the_a2a_http_server():
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[1]
+    config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    requirements = [Requirement(entry) for entry in config["project"]["optional-dependencies"]["samples"]]
+    assert any(req.name == "a2a-sdk" and "http-server" in req.extras for req in requirements)
+
+
+def test_type_marker_is_present():
+    root = Path(__file__).resolve().parents[1]
+    assert (root / "workflow_engine" / "py.typed").read_bytes() == b""

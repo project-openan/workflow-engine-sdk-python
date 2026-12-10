@@ -22,12 +22,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install
-        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && python -m pip install -e ".[dev,samples]"
       # The run/report configuration (source scope, 95% fail_under) lives in
       # pyproject.toml so `coverage report` enforces the same gate locally.
       - name: Test with coverage gate
         run: |
-          python -m coverage run -m pytest -q
+          python -m coverage run -m pytest tests samples -q
           python -m coverage report
           python -m coverage report --include="workflow_engine/*" --fail-under=95
           python -m coverage html
@@ -40,3 +40,12 @@ jobs:
           if-no-files-found: ignore
       - name: Build distributions
         run: python -m build
+
+      - name: Verify distributions and smoke-test the installed wheel
+        run: python scripts/check_distribution.py dist
+
+      - name: Verify the minimum setuptools version
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install "setuptools==77.0.3" wheel
+          python -m build --no-isolation --outdir minimum-build

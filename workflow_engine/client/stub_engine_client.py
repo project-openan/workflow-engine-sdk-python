@@ -11,7 +11,9 @@ verify the workflow engine dispatches correctly without real A2A.
 """
 
 from typing import Any, List
-from workflow_engine.core.models import MessageContent, ReceivedMessage, SendMessageResult
+
+from workflow_engine.client._failure_mapping import map_task_failure as _map_a2a_task_failure
+from workflow_engine.core.models import MessageContent, ReceivedMessage, SendMessageResult, TaskResult
 
 
 class StubWorkflowEngineClient:
@@ -27,6 +29,10 @@ class StubWorkflowEngineClient:
         self._control_point = None
         self._event_callback = None
         self._active_execution_id = None
+
+    def map_task_failure(self, error: BaseException) -> TaskResult | None:
+        """Use the same A2A error mapping as the transport-backed client."""
+        return _map_a2a_task_failure(error)
 
     @property
     def callback_timeout_seconds(self) -> int:

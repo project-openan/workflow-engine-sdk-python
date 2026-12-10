@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Standalone workflow execution SDK for A2A-T multi-agent orchestration"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 authors = [
     { name = "A2A SDK Team", email = "ivo.zhou@huawei.com" },
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
-    "a2a-sdk>=1.1.2,<2",
+    "a2a-sdk[grpc]>=1.1.2,<2",
     "a2a-t-sdk>=1.2.0,<2",
     "httpx>=0.27.0",
     "loguru>=0.7.0",
@@ -41,6 +41,7 @@ dev = [
 ]
 # The embedded-agent demo and the scenario run test start A2A HTTP servers.
 samples = [
+    "a2a-sdk[http-server]>=1.1.2,<2",
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
 ]
@@ -54,6 +55,9 @@ Changelog = "https://github.com/project-openan/workflow-engine-sdk-python/blob/m
 
 [tool.setuptools.packages.find]
 include = ["workflow_engine*"]
+
+[tool.setuptools.package-data]
+workflow_engine = ["py.typed"]
 
 # Single source of truth: the version lives in workflow_engine/__init__.py, so
 # the distribution metadata and __version__ can no longer drift apart.

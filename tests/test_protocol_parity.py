@@ -53,15 +53,21 @@ from google.protobuf.struct_pb2 import Struct
 from workflow_engine import (
     A2ATExtension,
     A2atMessages,
+    BusinessFailure,
     BusinessInput,
     ControlPoint,
     MessageContent,
     NegotiationReply,
     ReceivedMessage,
     SendMessageResult,
+    StubWorkflowEngineClient,
     TaskRequest,
+    TaskResult,
+    Workflow,
     WorkflowEngineClient,
+    WorkflowExecutor,
 )
+from workflow_engine.client._failure_mapping import map_task_failure
 from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.extension_interceptor import ExtensionInterceptor
 from workflow_engine.client.extension_sender import (
@@ -223,7 +229,7 @@ def test_standard_a2a_error_maps_to_stable_business_failure():
     from a2a.utils.errors import TaskNotFoundError
 
     error = TaskNotFoundError("Task unavailable", {"taskId": "task-1"})
-    result = failure_to_task_result(error)
+    result = map_task_failure(error)
 
     assert not result.success
     assert result.error_code == "a2a.task_not_found"
@@ -238,6 +244,70 @@ def test_generic_failure_preserves_actionable_message():
 
     assert result.error_code == "workflow.execution_failed"
     assert result.error == "missing required target"
+
+
+def test_core_failure_mapper_leaves_a2a_translation_to_the_client():
+    from a2a.utils.errors import TaskNotFoundError
+
+    result = failure_to_task_result(TaskNotFoundError("Task unavailable"))
+
+    assert result.error_code == "workflow.execution_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["sdk", "custom", "unmapped", "business", "invalid", "mapper_error"])
+async def test_client_protocol_failure_reaches_public_executor_history(monkeypatch, client_kind):
+    from a2a.utils.errors import TaskNotFoundError
+
+    class Host(ControlPoint):
+        async def on_task(self, request):
+            return MessageContent.text(request.instruction)
+
+    async def fail_dispatch(*args):
+        if client_kind == "business":
+            raise BusinessFailure("host.denied", "Host rejected the task", {"taskId": "task-1"})
+        raise TaskNotFoundError("Task unavailable", {"taskId": "task-1"})
+
+    class CustomClient(StubWorkflowEngineClient):
+        def map_task_failure(self, error: BaseException) -> TaskResult | None:
+            if client_kind == "business":
+                pytest.fail("Business failure must be handled by the executor")
+            if client_kind == "invalid":
+                return TaskResult(success=True)
+            if client_kind == "mapper_error":
+                raise ValueError("Malformed protocol response")
+            if client_kind == "custom" and isinstance(error, TaskNotFoundError):
+                return TaskResult.failed("custom.not_found", "Worker could not recover the task")
+            return None
+
+    workflow = Workflow.from_dict({
+        "name": "diagnosis",
+        "steps": [{"name": "inspect", "layer": 0, "step_type": "AllSuccess",
+                   "subtasks": [{"agent": "network", "description": "Inspect link"}]}],
+    })
+    client = (WorkflowEngineClient.owning(A2ATransport(agent_cards=[]))
+              if client_kind == "sdk" else CustomClient())
+    monkeypatch.setattr(client, "dispatch", fail_dispatch)
+
+    try:
+        result = await WorkflowExecutor(workflow, Host(), client).run()
+    finally:
+        await client.close()
+
+    assert not result.success
+    (task,) = result.history
+    if client_kind == "sdk":
+        assert task["error_code"] == "a2a.task_not_found"
+        assert task["error_details"]["httpStatus"] == 404
+        assert task["error_details"]["details"][0]["metadata"]["taskId"] == "task-1"
+    elif client_kind == "custom":
+        assert task["error_code"] == "custom.not_found"
+        assert task["error"] == "Worker could not recover the task"
+    elif client_kind == "business":
+        assert task["error_code"] == "host.denied"
+        assert task["error_details"]["taskId"] == "task-1"
+    else:
+        assert task["error_code"] == "workflow.execution_failed"
 
 
 def test_failed_task_result_has_stable_failure_semantics():

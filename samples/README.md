@@ -1,4 +1,32 @@
-# Scenario samples: the SPN cross-city complaint
+# SPN 跨城投诉场景 / SPN cross-city complaint
+
+[中文](#中文) · [English](#english) · [文档索引 / Documentation](../docs/README.md)
+
+## 中文
+
+场景覆盖按意图搜索、宿主选择、加载 PSOP、两地诊断并行调度、结果汇总和执行上报。诊断结果为模拟数据，请求方、宿主和工作节点使用真实 A2A-T HTTP 交互。
+
+### 本地自动化验证
+
+从仓库根目录运行。测试启动模拟编排中心和回环 A2A Agent，验证事件批收到确认，无需预先启动服务。
+
+```bash
+python -m pip install -e ".[dev,samples]"
+python -m pytest samples -v
+```
+
+### 接入实际编排中心
+
+先发布宿主可执行的 SPN 场景 PSOP，为宿主提供 PSOP 查询和执行上报权限。将 `ORCH_URL`、`ORCH_USERNAME` 和 `ORCH_PASSWORD` 配置在环境或仓库根目录 `.env`，静态 token 可通过 `ORCH_API_TOKEN` 提供。TLS 默认验证服务端证书，受控自签名开发环境可设置 `ORCH_VERIFY_SERVER=false`。
+
+```bash
+python -m pip install -e ".[samples]"
+python -m examples.psop_reporting_demo
+```
+
+演示输出 `execution_id`，可在编排中心的执行记录中查找步骤、节点和结果。退出码 `0` 表示已收到本次运行的完整确认。单独验证真实中心的 PSOP 检索时，使用下方 Live retrieval test 所示的 `OPENAN_TEST_DEMO_*` 变量和测试命令。
+
+## English
 
 The Python counterpart of the Java `samples` module's `SpringSpnDemo` and `SpringSpnDemoE2ETest`:
 the same business scenario driven through this SDK, plus the tests that pin its behaviour down.
@@ -11,11 +39,12 @@ the same business scenario driven through this SDK, plus the tests that pin its 
 | `data/*.json` | The two SPN PSOPs the center serves in the scenario |
 | `../examples/psop_reporting_demo.py` | The runnable demo these tests exercise |
 
-## Run the scenario tests
+### Run the scenario tests
 
-```powershell
-cd E:\OpenAN\workflow-engine-sdk-python
-pip install -e ".[samples]"     # fastapi + uvicorn, for the tests that start agents
+Run these commands from the repository root.
+
+```bash
+python -m pip install -e ".[dev,samples]"
 python -m pytest samples -v
 ```
 
@@ -31,11 +60,13 @@ The suite is grouped by capability:
 | `test_loaded_workflow_carries_what_reporting_needs` | A PSOP only reports when it has a published revision and a reporting identity |
 | `test_selection_skips_other_hosts_and_prefers_a_declaration` | A host declaration beats a workflow that declares nothing |
 | `test_scenario_run_dispatches_in_parallel_and_reports` | Both diagnostics run in parallel, the merge waits, every event reaches the center |
+| `test_task_t_request_to_host_executes_and_reports_one_psop` | The host receives a real Task-T HTTP request and runs one workflow with reporting |
 | `test_live_center_serves_the_scenario_workflow` | The same retrieval against a real deployment (skipped by default) |
 
-## Run the live variant
+### Live retrieval test
 
-The last test runs only when the environment names a center and an account that can read PSOPs:
+The live test verifies PSOP retrieval. Configure a deployed center and an account that can read
+PSOPs before running it. The following commands are for PowerShell.
 
 ```powershell
 $env:OPENAN_TEST_DEMO_CENTER_URL = "https://127.0.0.1:5001"
@@ -45,20 +76,24 @@ $env:OPENAN_TEST_DEMO_VERIFY_SERVER = "false"   # self-signed certificate
 python -m pytest samples -v -k live
 ```
 
-## Run the demo itself
+### Run the demo itself
 
 `examples/psop_reporting_demo.py` starts one host agent and two mock diagnostic workers on
 loopback HTTP. The caller submits a Task-T complaint to the host. The host uses the workflow
 engine SDK to search and load a PSOP, dispatch Task-T requests to the workers, merge their
 outputs, and report the execution to the center by REST.
 
-```powershell
-cd E:\OpenAN\workflow-engine-sdk-python
+Publish an SPN PSOP that this host can execute and provide credentials authorized to read PSOPs
+and report executions. From the repository root, run:
+
+```bash
+python -m pip install -e ".[samples]"
 python -m examples.psop_reporting_demo
 ```
 
-It reads `ORCH_URL`, `ORCH_USERNAME`, `ORCH_PASSWORD` and `ORCH_VERIFY_SERVER` from the environment
-or from `./.env`, and exits 0 only when the center acknowledged the whole run.
+The demo reads `ORCH_URL`, `ORCH_USERNAME`, `ORCH_PASSWORD`, `ORCH_API_TOKEN`, and `ORCH_VERIFY_SERVER`
+from the environment or `./.env`. Set the username and password or supply a static token. TLS server
+verification is enabled by default. Exit code 0 means the center acknowledged the whole run.
 
 The demo uses the A2A-T SDK's bundled private-line complaint template and renders it from structured
 demo slots. Each receiver checks the Task-T header, message extension, template URI, and prompt

@@ -52,7 +52,7 @@ from a2a.types.a2a_pb2 import (
 )
 from google.protobuf.json_format import MessageToDict
 
-from workflow_engine.client import a2a_transport as transport_module
+from workflow_engine.client import _stream_events, a2a_transport as transport_module
 from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.auth_provider import AuthProvider
 from workflow_engine.client.remote_error import EmptyA2AStreamError
@@ -511,24 +511,15 @@ def test_preferred_protocol_without_interfaces_rejects_non_http():
         pass
 
 
-async def test_explicit_tls_options_reject_non_http_binding():
-    """TC-TRANS-019 | 显式 TLS 选项不能作用于非 HTTP 协议
-
-    输入: GRPC 接口 + ca_certs_path（无 preferred_protocol），传入外部 httpx 客户端
-    预期输出: ValueError，message 含 "cannot be applied to GRPC"
-    断言点: 异常类型 + 异常消息关键字
-    防回归: 若 TLS/协议冲突守卫被删除，本用例失败
-    """
+async def test_grpc_refuses_unenforceable_crl_configuration():
     httpx_client = httpx.AsyncClient()
-    transport = A2ATransport(
-        [_card(binding="GRPC")], httpx_client=httpx_client, ca_certs_path="unused-ca.crt",
-    )
-    try:
-        with pytest.raises(ValueError, match="cannot be applied to GRPC"):
-            transport.create_a2a_client(transport.get_card("agent"))
-    finally:
-        await transport.close()
-        await httpx_client.aclose()
+    card = _card(binding="GRPC")
+    card.supported_interfaces[0].url = "127.0.0.1:50051"
+    with pytest.raises(ValueError, match="CRL configuration is not supported"):
+        async with A2ATransport([card], httpx_client=httpx_client, crl_path="unused-crl.pem") as transport:
+            transport.create_a2a_client(card)
+    await httpx_client.aclose()
+
 
 
 async def test_auth_provider_attaches_interceptor_chain(monkeypatch):
@@ -974,12 +965,12 @@ def test_merge_task_metadata_merges_dict_and_tolerates_bad_metadata():
     good_task = SimpleNamespace(
         metadata={"t": 1}, artifacts=[SimpleNamespace(metadata={"a": 9})],
     )
-    assert A2ATransport._merge_task_metadata(good_task, {"x": 0}) == {"x": 0, "t": 1, "a": 9}
+    assert _stream_events._merge_task_metadata(good_task, {"x": 0}) == {"x": 0, "t": 1, "a": 9}
 
     bad_task = SimpleNamespace(
         metadata="not-a-struct", artifacts=[SimpleNamespace(metadata="also-bad")],
     )
-    assert A2ATransport._merge_task_metadata(bad_task, {}) == {}
+    assert _stream_events._merge_task_metadata(bad_task, {}) == {}
 
 
 def test_extract_task_state_handles_missing_valid_and_invalid():
@@ -1008,11 +999,11 @@ def test_extract_task_text_concatenates_artifact_parts():
     断言点: 空情形返回 None + 有值情形返回 "ab"
     防回归: 若 artifact 文本循环被改坏，本用例失败
     """
-    assert A2ATransport._extract_task_text(SimpleNamespace(artifacts=None), None) is None
+    assert _stream_events._extract_task_text(SimpleNamespace(artifacts=None), None) is None
     task = Task()
     task.artifacts.add().parts.add().text = "a"
     task.artifacts.add().parts.add().text = "b"
-    assert A2ATransport._extract_task_text(task, None) == "ab"
+    assert _stream_events._extract_task_text(task, None) == "ab"
 
 
 def test_failure_from_state_maps_codes_and_message():
@@ -1042,11 +1033,11 @@ def test_extract_task_metadata_handles_dict_and_struct():
     """
     from google.protobuf.struct_pb2 import Struct
 
-    assert A2ATransport._extract_task_metadata(SimpleNamespace(metadata=None)) == {}
-    assert A2ATransport._extract_task_metadata(SimpleNamespace(metadata={"m": 2})) == {"m": 2}
+    assert _stream_events._extract_task_metadata(SimpleNamespace(metadata=None)) == {}
+    assert _stream_events._extract_task_metadata(SimpleNamespace(metadata={"m": 2})) == {"m": 2}
     struct = Struct()
     struct.update({"e": "ci"})
-    assert A2ATransport._extract_task_metadata(SimpleNamespace(metadata=struct)) == {"e": "ci"}
+    assert _stream_events._extract_task_metadata(SimpleNamespace(metadata=struct)) == {"e": "ci"}
 
 
 def test_extract_message_text_accumulates():
@@ -1057,11 +1048,11 @@ def test_extract_message_text_accumulates():
     断言点: 空情形透传 + 有值情形累加
     防回归: 若消息文本累加被改坏，本用例失败
     """
-    assert A2ATransport._extract_message_text(SimpleNamespace(parts=None), "keep") == "keep"
+    assert _stream_events._extract_message_text(SimpleNamespace(parts=None), "keep") == "keep"
     message = Message()
     message.parts.add().text = "x"
     message.parts.add().text = "y"
-    assert A2ATransport._extract_message_text(message, None) == "xy"
+    assert _stream_events._extract_message_text(message, None) == "xy"
 
 
 def test_message_content_returns_none_for_no_parts():
@@ -1412,3 +1403,132 @@ async def test_async_context_manager_enters_and_exits():
     async with A2ATransport([_card()]) as transport:
         assert isinstance(transport, A2ATransport)
     assert transport._httpx_client.is_closed
+
+
+
+async def test_stream_repeated_message_id_keeps_latest_metadata_without_repeating_text():
+    transport, client = _transport_with([
+        _message_response(message_id="m1", text="diagnosis", metadata={"phase": "working"}),
+        _message_response(message_id="m1", text="diagnosis", metadata={"phase": "final"}),
+    ])
+    try:
+        result = await transport.consume_stream(client, object())
+    finally:
+        await transport.close()
+    assert result.text == "diagnosis"
+    message, = result.received_messages
+    assert message.message.metadata == {"phase": "final"}
+
+
+async def test_stream_status_preserves_task_identity_and_metadata_like_java():
+    response = _status_response(TaskState.TASK_STATE_WORKING, msg_text="working")
+    response.status_update.task_id = "remote-id"
+    response.status_update.metadata.update({"status": "accepted"})
+    response.status_update.status.message.metadata.update({"negotiation": "context"})
+    transport, client = _transport_with([response])
+    events = []
+    try:
+        result = await transport.consume_stream(client, object(), lambda _, data: events.append(data))
+    finally:
+        await transport.close()
+    assert events[0]["task_id"] == "remote-id"
+    assert result.metadata == {"status": "accepted", "negotiation": "context"}
+
+
+async def test_stream_artifact_wins_over_lagging_terminal_task_snapshot():
+    transport, client = _transport_with([
+        _artifact_response(text="part one ", append=False),
+        _artifact_response(text="part two", append=True),
+        _task_snapshot(text="part one "),
+    ])
+    try:
+        result = await transport.consume_stream(client, object())
+    finally:
+        await transport.close()
+    assert result.text == "part one part two"
+    assert result.received_messages[-1].outputs() == ("part one ", "part two")
+
+
+
+@pytest.mark.parametrize("secure", [False, True], ids=["plaintext", "mtls"])
+async def test_grpc_agentcard_dispatches_real_task_and_closes_channel(tmp_path, secure):
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from ipaddress import ip_address
+
+    import grpc
+    from a2a.types.a2a_pb2_grpc import A2AServiceServicer, add_A2AServiceServicer_to_server
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    from workflow_engine import AuthProvider
+
+    class HeaderProvider(AuthProvider):
+        def apply_auth(self, agent_name, agent_card, headers):
+            headers["x-test-auth"] = "fixture"
+
+    class Worker(A2AServiceServicer):
+        async def SendStreamingMessage(self, request, context):
+            assert request.message.parts[0].text == "diagnose"
+            assert dict(context.invocation_metadata())["x-test-auth"] == "fixture"
+            if secure:
+                assert context.peer_identities() == [b"127.0.0.1"]
+            yield _task_snapshot(text="diagnosis", state=TaskState.TASK_STATE_COMPLETED)
+
+    server = grpc.aio.server()
+    add_A2AServiceServicer_to_server(Worker(), server)
+    options = {"ssl_verify": secure}
+    if secure:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+        now = datetime.now(timezone.utc)
+        certificate = (
+            x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
+            .not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+            .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+        )
+        server_key = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
+        )
+        password = "fixture-secret"
+        client_key_path = tmp_path / "client.pem"
+        client_key_path.write_bytes(key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(password.encode()),
+        ))
+        cert_path = tmp_path / "fixture-cert.pem"
+        cert_path.write_bytes(certificate)
+        options.update(
+            ca_certs_path=str(cert_path), client_cert_path=str(cert_path),
+            client_key_path=str(client_key_path), client_key_password=password,
+        )
+        credentials = grpc.ssl_server_credentials(
+            [(server_key, certificate)], root_certificates=certificate, require_client_auth=True,
+        )
+        port = server.add_secure_port("127.0.0.1:0", credentials)
+    else:
+        port = server.add_insecure_port("127.0.0.1:0")
+    await server.start()
+    try:
+        card = _card(binding="GRPC")
+        target = f"127.0.0.1:{port}"
+        card.supported_interfaces[0].url = f"grpcs://{target}" if secure else target
+        card.supported_interfaces[0].protocol_version = "1.0"
+        card.capabilities.streaming = True
+        async with A2ATransport(
+            [card], preferred_protocol="GRPC", auth_provider=HeaderProvider(), **options,
+        ) as transport:
+            client = transport.client_for(card.name)
+            request = transport.build_send_request(MessageContent.text("diagnose"), "ctx")
+            result = await asyncio.wait_for(transport.consume_stream(client, request), timeout=5)
+            assert result.text == "diagnosis"
+            assert result.task_state == "TASK_STATE_COMPLETED"
+            channel = transport._grpc_channels.channel_for(card.supported_interfaces[0].url)
+        assert channel.get_state() == grpc.ChannelConnectivity.SHUTDOWN
+    finally:
+        await server.stop(0)

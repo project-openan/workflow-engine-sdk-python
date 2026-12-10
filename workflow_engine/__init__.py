@@ -58,7 +58,7 @@ from workflow_engine.core import (
     RouteDecision, NegotiationRequest, NegotiationReply, NegotiationSend,
     NegotiationStop, NegotiationExchange,
     WorkflowSearchResult,
-    ContextBuilder, WorkflowExecutor,
+    ContextBuilder, WorkflowExecutionClient, WorkflowExecutor,
 )
 from workflow_engine.client import (
     WorkflowEngineClient, A2ATransport, ExtensionSender, NotificationSubscription,
@@ -71,7 +71,9 @@ from workflow_engine.control import ControlPoint, EventCallback, EventType
 from workflow_engine.control import (
     NegotiationStrategy, DefaultControlPoint,
 )
-from workflow_engine.registry import RegistryClient, load_psop, search_psop, BearerAuth, HttpAuthProvider, OrchestrationAccountAuth
+from workflow_engine.registry import (
+    RegistryClient, load_psop, search_psop, BearerAuth, HttpAuthProvider, HttpHeaderProvider, OrchestrationAccountAuth,
+)
 from workflow_engine.runner import execute_psop
 from workflow_engine.observation import CenterExecutionReporting, ExecutionReporter
 
@@ -87,7 +89,7 @@ __all__ = [
     "RouteDecision", "NegotiationRequest", "NegotiationReply", "NegotiationSend",
     "NegotiationStop", "NegotiationExchange",
     "WorkflowSearchResult",
-    "ContextBuilder", "WorkflowExecutor",
+    "ContextBuilder", "WorkflowExecutionClient", "WorkflowExecutor",
     # Client
     "WorkflowEngineClient", "A2ATransport", "ExtensionSender", "NotificationSubscription",
     "NotificationHeartbeat", "AuthManager",
@@ -97,7 +99,8 @@ __all__ = [
     "ControlPoint", "EventCallback", "EventType",
     "NegotiationStrategy", "DefaultControlPoint",
     # Registry (optional)
-    "RegistryClient", "load_psop", "search_psop", "BearerAuth", "HttpAuthProvider", "OrchestrationAccountAuth",
+    "RegistryClient", "load_psop", "search_psop", "BearerAuth", "HttpHeaderProvider", "HttpAuthProvider",
+    "OrchestrationAccountAuth",
     # High-level runner
     "execute_psop",
 ]

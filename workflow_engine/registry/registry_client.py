@@ -37,7 +37,7 @@ from loguru import logger
 from workflow_engine.client.agentcard_normalizer import normalize_agent_dict
 from workflow_engine.client.ssl_context import create_ssl_context
 from workflow_engine.registry.http_auth import (
-    HttpAuthProvider,
+    HttpHeaderProvider,
     authenticated_request,
     service_base_url,
 )
@@ -97,7 +97,7 @@ async def load_psop(
     *,
     connect_timeout_seconds: float = 30.0,
     read_timeout_seconds: float = 30.0,
-    auth_provider: HttpAuthProvider | None = None,
+    auth_provider: HttpHeaderProvider | None = None,
     revision: str | None = None,
 ) -> "Workflow":
     """Fetch a PSOP from the orchestration center external API.
@@ -156,7 +156,7 @@ async def search_psop(
     *,
     connect_timeout_seconds: float = 30.0,
     read_timeout_seconds: float = 120.0,
-    auth_provider: HttpAuthProvider | None = None,
+    auth_provider: HttpHeaderProvider | None = None,
 ) -> list["WorkflowSearchResult"]:
     """Search for matching PSOP workflows from the orchestration center.
 
@@ -230,7 +230,7 @@ class RegistryClient:
         *,
         connect_timeout_seconds: float = 30.0,
         read_timeout_seconds: float = 30.0,
-        auth_provider: HttpAuthProvider | None = None,
+        auth_provider: HttpHeaderProvider | None = None,
     ):
         if access_token is not None and auth_provider is not None:
             raise ValueError("Choose access_token or auth_provider, not both")

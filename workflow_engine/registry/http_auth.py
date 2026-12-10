@@ -19,14 +19,18 @@ import httpx
 from loguru import logger
 
 
-class HttpAuthProvider(Protocol):
-    """Supply management headers; refresh is optional and restricted to reads/search.
+class HttpHeaderProvider(Protocol):
+    """Supply headers for management HTTP requests.
 
     OAuth2 acquisition belongs to the application/provider, not the workflow SDK.
     Providers shared by concurrent requests must coordinate their own token state.
     """
 
     async def headers(self, url: str, client: httpx.AsyncClient) -> dict[str, str]: ...
+
+
+class HttpAuthProvider(HttpHeaderProvider, Protocol):
+    """Header provider base with an optional refresh hook that defaults to no retry."""
 
     def invalidate(self, url: str, rejected_headers: dict[str, str]) -> bool:
         """Return True to permit a single retry after rejecting these credentials."""
@@ -278,7 +282,7 @@ async def authenticated_request(
     url: str,
     *,
     access_token: str | None = None,
-    auth_provider: HttpAuthProvider | None = None,
+    auth_provider: HttpHeaderProvider | None = None,
     retry_unauthorized: bool = False,
     **kwargs,
 ) -> httpx.Response:

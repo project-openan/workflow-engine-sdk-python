@@ -521,6 +521,63 @@ async def test_grpc_refuses_unenforceable_crl_configuration():
     await httpx_client.aclose()
 
 
+def test_http_only_client_works_without_grpcio():
+    import subprocess
+    import sys
+    from pathlib import Path
+    from textwrap import dedent
+
+    probe = dedent('''
+        import asyncio
+        import sys
+
+        sys.modules["grpc"] = None
+
+        from a2a.types import AgentCapabilities, AgentCard, AgentInterface
+        from workflow_engine import A2ATransport
+
+        async def verify():
+            card = AgentCard(
+                name="http-worker",
+                capabilities=AgentCapabilities(),
+                supported_interfaces=[
+                    AgentInterface(url="https://agent.example/a2a", protocol_binding="HTTP+JSON"),
+                    AgentInterface(url="127.0.0.1:50051", protocol_binding="GRPC"),
+                ],
+            )
+            async with A2ATransport([card], preferred_protocol="HTTP+JSON") as transport:
+                assert transport.create_a2a_client(transport.get_card(card.name)) is not None
+            async with A2ATransport([card], preferred_protocol="GRPC") as transport:
+                try:
+                    transport.create_a2a_client(transport.get_card(card.name))
+                except ImportError as error:
+                    assert "a2a-sdk[grpc]" in str(error), str(error)
+                else:
+                    raise AssertionError("gRPC was selected without grpcio")
+
+        asyncio.run(verify())
+    ''')
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_opening_grpc_channel_without_grpcio_names_the_missing_dependency(monkeypatch):
+    import sys
+
+    from workflow_engine.client._grpc_channels import GrpcChannels
+
+    monkeypatch.setitem(sys.modules, "grpc", None)
+    channels = GrpcChannels(True, None, None, None, None, None)
+    with pytest.raises(ImportError, match=r"a2a-sdk\[grpc\]"):
+        channels.channel_for("127.0.0.1:50051")
+
+
 
 async def test_auth_provider_attaches_interceptor_chain(monkeypatch):
     """TC-TRANS-020 | auth_provider 必须把 AuthProviderInterceptor 接入拦截链

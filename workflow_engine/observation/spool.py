@@ -10,6 +10,8 @@ from tempfile import NamedTemporaryFile
 
 from ._events import LIFECYCLE_EVENTS
 
+LIFECYCLE_HEADROOM_PERCENT = 10
+
 
 class SpoolInUseError(OSError):
     """Another reporter already owns the spool namespace."""
@@ -46,7 +48,9 @@ def persist_event(path, event, content, quarantined, used_bytes, quota, *, repla
     if (quarantined / event["subject"]).exists() or (not replace and path.exists()):
         return used_bytes, False
     previous = path.stat().st_size if path.exists() else 0
-    ceiling = quota if event["type"] in LIFECYCLE_EVENTS else quota * 90 // 100
+    ceiling = quota if event["type"] in LIFECYCLE_EVENTS else (
+        quota * (100 - LIFECYCLE_HEADROOM_PERCENT) // 100
+    )
     used_after_write = used_bytes + len(content) - previous
     if used_after_write > ceiling:
         raise OSError("Execution observation spool quota exceeded")

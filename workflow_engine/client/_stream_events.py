@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Project A2A wire events and reduce a single task response stream."""
 
 from dataclasses import replace

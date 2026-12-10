@@ -53,7 +53,7 @@ from workflow_engine.client.credential_service import CustomAuthInterceptor
 from workflow_engine.client.env_file_loader import load_to_environ
 from workflow_engine.client.protocol_logger import log_request
 from workflow_engine.client.ssl_context import create_ssl_context
-from workflow_engine.client._failure_mapping import map_task_failure
+from workflow_engine.client import map_task_failure
 
 
 # ----------------------------------------------------------------------

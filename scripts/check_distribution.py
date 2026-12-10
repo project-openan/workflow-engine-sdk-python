@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Check release archives and run the SDK from an installed wheel."""
 
 from __future__ import annotations

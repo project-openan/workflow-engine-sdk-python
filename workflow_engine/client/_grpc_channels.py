@@ -6,7 +6,6 @@
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import grpc
 from cryptography.hazmat.primitives.serialization import (
     Encoding, NoEncryption, PrivateFormat, load_pem_private_key,
 )
@@ -42,9 +41,13 @@ class GrpcChannels:
             raise ValueError("CRL configuration is not supported by the default gRPC transport")
         if bool(self._cert_path) != bool(self._key_path):
             raise ValueError("Both client certificate and private key are required for gRPC mTLS")
+        if not self._verify and (self._cert_path or self._ca_path):
+            raise ValueError("Plaintext gRPC cannot use mTLS or custom CA configuration")
+        try:
+            import grpc
+        except ImportError as error:
+            raise ImportError('gRPC requires its optional dependencies. Install "a2a-sdk[grpc]".') from error
         if not self._verify:
-            if self._cert_path or self._ca_path:
-                raise ValueError("Plaintext gRPC cannot use mTLS or custom CA configuration")
             return grpc.aio.insecure_channel(target)
 
         ca = Path(self._ca_path).read_bytes() if self._ca_path else None

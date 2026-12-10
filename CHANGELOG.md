@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `WorkflowExecutionClient` documents the client accepted by the executor and runner. Custom
   clients can provide `map_task_failure()` for safe protocol diagnostics in execution history.
+- `workflow_engine.client.map_task_failure` exposes A2A error mapping without a client instance.
 - `HttpHeaderProvider` defines the header-only authentication contract for registry and center APIs.
   `HttpAuthProvider` retains its default hook for declining credential refresh.
 - Type information ships with the package via `py.typed`. The developer guide, architecture notes,
@@ -21,16 +22,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A2A gRPC support uses explicit channel ownership, verified TLS by default, and mTLS when configured.
   gRPC endpoints that cannot enforce a configured CRL are rejected.
 - The final send result uses the latest content for each repeated message ID. Streamed artifact chunks
-  take precedence over a lagging snapshot of the same artifact.
+  take precedence over a lagging snapshot of the same artifact, and distinct artifacts are kept
+  across snapshots. Progress events omit stale snapshot copies of streamed artifacts.
+- Remote status and artifact updates carry `task_id` and `context_id`. Status events emitted from task
+  snapshots report the artifact text. Standalone message text remains available in message events
+  and as the final response fallback. Send results include status update metadata.
+- The client rejects a remote task or context ID that changes during the same interaction.
 - The reporting implementation lives in `workflow_engine.observation`. The SDK preserves documented
   reporter and content-policy imports and can include readable structured artifacts in replay summaries.
+- A center reporting session stays bound to its first authorized identity. A PSOP returned with a
+  different identity runs without reporting and leaves the existing reporter active.
 - Source builds require setuptools 77.0.3 or later. CI and release run SDK and SPN scenario tests,
   verify sdist and wheel contents, and install the wheel for an independent smoke test.
 
 ### Upgrade notes
 
 - A custom client that raises protocol exceptions should implement `map_task_failure()` to retain
-  structured diagnostics. The default executor mapping covers client errors without a protocol mapping.
+  structured diagnostics. Callers using `failure_to_task_result()` directly can preserve A2A codes
+  by passing `map_protocol_failure=map_task_failure` with the mapper imported from
+  `workflow_engine.client`. The core helper handles generic workflow failures by default.
+- Re-resolve the SDK dependencies on upgrade to install or refresh `a2a-sdk[grpc]` and its `grpcio`
+  dependency. HTTP-only clients can still import and use the SDK without `grpcio`.
 - Review any use of internal observation or transport symbols after the package split.
 
 ## [0.1.2] - 2026-11-28

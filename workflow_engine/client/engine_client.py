@@ -23,7 +23,7 @@ from workflow_engine.client.extensions import A2ATExtension
 from workflow_engine.control.control_points import EventCallback, EventType
 from workflow_engine.core.models import (
     A2AStreamEvent, BusinessFailure, MessageContent, NegotiationExchange, NegotiationRequest,
-    NegotiationSend, NegotiationStop, ReceivedMessage, SendMessageResult, TaskRequest,
+    NegotiationSend, NegotiationStop, ReceivedMessage, SendMessageResult, TaskRequest, TaskResult,
 )
 
 

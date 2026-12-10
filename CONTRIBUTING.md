@@ -17,8 +17,9 @@ python scripts/check_distribution.py dist
 Run `python -m pytest tests -q` for the SDK suite alone. CI and release also run
 the SPN scenario tests under `samples/` with the sample dependencies installed.
 
-Dependency Review is paused until the repository can use GitHub's [Dependency Graph](https://docs.github.com/en/code-security/concepts/supply-chain-security/dependency-graph).
-After an administrator enables the graph, move [the saved workflow](.github/dependency-review.yml.disabled)
+Dependency Review is paused because GitHub's dependency diff API returned HTTP 403. The cause of
+the access failure is still unconfirmed. Once the API succeeds for pull requests, move
+[the saved workflow](.github/dependency-review.yml.disabled)
 back to `.github/workflows/dependency-review.yml` to resume checking for high or critical findings.
 
 Keep Java and Python protocol behavior aligned when changing workflow models,
@@ -57,5 +58,5 @@ publishes the distributions, and uses the matching changelog entry for GitHub re
 - 共享协议行为变更应与 Java SDK 对齐，并为受影响的 SDK 添加回归用例。
 - 提交采用 Conventional Commits，并通过 `git commit -s` 添加 DCO 签名。PR 应说明动机、兼容影响、迁移方式和验证结果。
 - 源码、日志和样例仅使用脱敏数据。真实凭据、私钥及客户数据保留在本地管理。安全问题按[安全策略](SECURITY.md#中文)私下报告。
-- Dependency Review 暂停运行。仓库管理员启用 Dependency Graph 后，将[保留的配置](.github/dependency-review.yml.disabled)移回 `.github/workflows/dependency-review.yml`，即可恢复高危及严重依赖检查。
+- Dependency Review 因 GitHub 依赖差异接口返回 HTTP 403 暂停，权限失败原因仍待确认。接口能正常处理 PR 后，将[保留的配置](.github/dependency-review.yml.disabled)移回 `.github/workflows/dependency-review.yml`，恢复高危及严重依赖检查。
 - `Release` 工作流执行测试和产物验证。带 `v*` tag 的运行另外检查 SDK 版本，发布包并从 changelog 提取发布说明。

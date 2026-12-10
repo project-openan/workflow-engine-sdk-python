@@ -44,6 +44,8 @@ python scripts/check_distribution.py dist
 
 宿主可实现 `WorkflowExecutionClient` 并通过 `engine_client` 注入。一个内置 `WorkflowEngineClient` 同时绑定一个执行，多个并行运行分别使用独立的 client。宿主负责关闭自己提供的 client，runner 关闭它内部创建的 client。自定义 client 可实现 `map_task_failure(error) -> TaskResult | None`，将已识别的协议错误写入执行历史。返回 `None` 时由执行器处理通用错误，`BusinessFailure` 在核心中优先处理。
 
+宿主需要独立映射错误时，从 `workflow_engine.client` 导入 `map_task_failure`，以 `map_protocol_failure=map_task_failure` 传给 `failure_to_task_result()`。这样可保留 A2A 错误码，其他异常由核心按通用规则处理。
+
 ## 5. 读取事件和结果
 
 运行事件封装为 `type`、`data`、`timestamp`。`start.data.execution_id` 可关联同一运行内的步骤、节点和上报。`task_response` 记录节点状态、业务输出及错误，`step_complete` 和 `workflow_complete` 表示步骤与工作流阶段结束。`complete` 或携带 `history` 的 `error` 提供执行历史，最后收到 `close`。如需在应用层筛选或转换事件，可传入 `on_event`。
@@ -65,6 +67,8 @@ Authorization-T 和 Notification-T 使用各自的 `A2ATransport` 与 `Extension
 ## 9. TLS 和诊断
 
 TLS 默认验证服务端证书。HTTP 可配置 CA、mTLS 客户端证书和 CRL，gRPC 支持 TLS 和 mTLS，配置 CRL 的 gRPC 连接会报错。`ssl_verify=False` 用于受控开发环境。协议正文日志默认关闭，排查时可按[英文 TLS 和诊断说明](DEVELOPER_GUIDE.md#9-tls-and-diagnostics)开启。生产凭据和私钥应由宿主管理。
+
+标准安装会解析 `a2a-sdk[grpc]` 并安装 `grpcio`。仅使用 HTTP 的宿主可在未安装 `grpcio` 时导入并运行 SDK。使用 gRPC 的宿主升级时应重新解析依赖。
 
 ## 10. 检索并加载 PSOP
 

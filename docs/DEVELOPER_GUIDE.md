@@ -232,6 +232,8 @@ One `WorkflowEngineClient` may be bound to only one active `WorkflowExecutor` at
 
 `WorkflowExecutionClient` describes the dispatch, timeout, and binding methods accepted by `WorkflowExecutor` and `execute_psop`. The host owns any client it passes in. A custom client can implement `map_task_failure(error: BaseException) -> TaskResult | None` to include safe protocol error codes and details in execution history. Return a failed `TaskResult` for recognized errors and `None` to use the executor's default mapping. Clients with no protocol-specific mapping can omit the method.
 
+For standalone error mapping, import `map_task_failure` from `workflow_engine.client`. Pass it as `map_protocol_failure=map_task_failure` to `failure_to_task_result()` to keep A2A codes and fall back to the core mapping for other errors.
+
 ## 5. Event contract
 
 Runner lifecycle: `start`, `complete`, `error`, `close`.
@@ -349,7 +351,9 @@ The provider owns token acquisition. The engine does not read provider-specific 
 
 ## 9. TLS and diagnostics
 
-Default TLS verifies the server with system trust. Optional parameters are `ca_certs_path`, `client_cert_path`, `client_key_path`, `client_key_password`, and `crl_path`. Missing or invalid configured files raise during construction. Explicit TLS/mTLS/CRL options are rejected when the selected protocol cannot apply the HTTP client configuration; select an HTTP protocol or configure that transport's TLS independently. An explicitly preferred protocol absent from the AgentCard fails instead of falling back silently.
+Default TLS verifies the server with system trust. HTTP accepts `ca_certs_path`, `client_cert_path`, `client_key_path`, `client_key_password`, and `crl_path`. The built-in gRPC transport accepts the CA and mTLS options. A configured CRL rejects the gRPC connection. Use HTTP when CRL enforcement is required. An explicitly preferred protocol must be present on the AgentCard.
+
+Standard SDK installation installs `a2a-sdk[grpc]` and its `grpcio` dependency. HTTP-only clients can import and run the SDK without `grpcio`. Resolve dependencies when upgrading a deployment that uses gRPC.
 
 For encrypted agent credentials, pass `credential_encryption_key=<64-hex-character key>` to `A2ATransport` so each host instance can receive its key from a secret manager. `A2AT_CRED_KEY` remains a fallback when no key is injected. Neither key is logged.
 

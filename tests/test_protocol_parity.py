@@ -67,7 +67,7 @@ from workflow_engine import (
     WorkflowEngineClient,
     WorkflowExecutor,
 )
-from workflow_engine.client._failure_mapping import map_task_failure
+from workflow_engine.client import map_task_failure
 from workflow_engine.client.a2a_transport import A2ATransport
 from workflow_engine.client.extension_interceptor import ExtensionInterceptor
 from workflow_engine.client.extension_sender import (

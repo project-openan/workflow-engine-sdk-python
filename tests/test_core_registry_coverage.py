@@ -32,7 +32,7 @@ from workflow_engine.core.models import (
     UpstreamStepResult, Workflow, WorkflowStep,
 )
 from workflow_engine.core.workflow_validator import find_workflow_errors, validate_workflow
-from workflow_engine.client._failure_mapping import map_task_failure
+from workflow_engine.client import map_task_failure
 from workflow_engine.core.failure_mapping import failure_to_task_result
 from workflow_engine.core.context_builder import ContextBuilder
 from workflow_engine.core.executor import WorkflowExecutor

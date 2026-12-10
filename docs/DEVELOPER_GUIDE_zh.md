@@ -86,6 +86,7 @@ workflow = await load_psop(center, selected_id, auth_provider=auth)
 长驻宿主创建一个 `CenterExecutionReporting(center_url, auth)`。传入 `reporting.for_psop(workflow)` 给 `execute_psop(..., reporter=...)`，SDK 从加载结果读取发布修订 `revision` 和上报身份 `reporting_source`，并将每次运行的 CloudEvents 批量发送到 `POST /api/v1/execution-events`。编排中心持久化记录和回放结果，可用 `start` 事件中的 `execution_id` 查找。SDK 负责执行和上报，编排中心负责接收、存储和回放。
 
 - 默认回放包含节点状态与可读摘要。`ContentCapture()` 只上报状态，`ContentCapture(2000, ("diagnosis",))` 同时允许指定结构化字段。
+- 会话绑定首次获准上报的 PSOP 所提供的身份。后续 PSOP 返回不同身份时，`for_psop` 返回 `None`，已开始的运行继续上报。
 - 缓存默认位于 `~/.openan/execution-events`。`OPENAN_EXECUTION_SPOOL` 可调整根目录。多个进程共用上报身份时，分别设置持久的 `OPENAN_EXECUTION_INSTANCE`，或使用不同的 spool 目录。
 - 执行和上报分别处理。需要确认送达时，通过 `asyncio.to_thread(reporter.await_delivery, execution_id, timeout)` 等待一次运行的完整确认。宿主停机时使用 `await asyncio.to_thread(reporting.close)`，为上报线程和异步认证回调留出收尾时间。
 

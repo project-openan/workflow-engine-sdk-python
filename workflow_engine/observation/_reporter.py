@@ -480,13 +480,11 @@ class CenterExecutionReporting:
         self._reporter = None
         self._source = None
         self._closed = False
+        self._lock = Lock()
         self._loop = _host_loop()
 
     def for_psop(self, workflow: Workflow) -> ExecutionReporter | None:
         """Bind a reporter to an authorized PSOP, or return ``None`` if unavailable."""
-        if self._closed:
-            logger.info("Execution reporting is off: this reporting session is closed")
-            return None
         source = getattr(workflow, "reporting_source", None)
         if source is None or not getattr(workflow, "revision", None):
             logger.info("Execution reporting is off: the center did not offer a reporting "
@@ -495,44 +493,46 @@ class CenterExecutionReporting:
         if not isinstance(source, str) or not re.fullmatch(r"urn:openan:host:identity-[0-9a-f]{64}", source):
             logger.warning("The center returned an invalid execution reporting source")
             return None
-        if self._reporter is not None and self._source == source:
+        with self._lock:
+            if self._closed:
+                logger.info("Execution reporting is off: this reporting session is closed")
+                return None
+            if self._reporter is not None:
+                if self._source == source:
+                    return self._reporter
+                logger.warning("The center reporting identity changed during the host session")
+                return None
+            try:
+                self._reporter = ExecutionReporter(
+                    self._endpoint,
+                    _credential_for(self._auth, self._endpoint, _host_loop() or self._loop, self._verify),
+                    source,
+                    self._spool,
+                    verify=self._verify,
+                    capture=self._capture if self._capture is not None else ContentCapture.summaries(),
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                logger.warning("Execution reporting unavailable: {}. The workflow can continue.",
+                               type(error).__name__)
+                return None
+            self._source = source
+            logger.info("Execution reporting enabled: endpoint={} source={}", self._endpoint, source)
             return self._reporter
-        if self._reporter is not None:
-            # A different identity: its queue and its credential cannot carry this run's events.
-            self._reporter.close()
-            self._reporter = None
-        try:
-            self._reporter = ExecutionReporter(
-                self._endpoint,
-                _credential_for(self._auth, self._endpoint, _host_loop() or self._loop, self._verify),
-                source,
-                self._spool,
-                verify=self._verify,
-                capture=self._capture if self._capture is not None else ContentCapture.summaries(),
-            )
-        except (OSError, RuntimeError, ValueError) as error:
-            self._source = None
-            logger.warning("Execution reporting unavailable: {}. The workflow can continue.",
-                           type(error).__name__)
-            return None
-        self._source = source
-        logger.info("Execution reporting enabled: endpoint={} source={}", self._endpoint, source)
-        return self._reporter
 
     def active_reporter(self) -> ExecutionReporter | None:
         """The reporter every run of this session shares, or ``None`` before a PSOP authorizes it."""
-        return self._reporter
+        with self._lock:
+            return self._reporter
 
     def is_enabled(self) -> bool:
         """Whether this session reports its runs."""
-        return self._reporter is not None and not self._closed
+        return self.active_reporter() is not None
 
     def close(self) -> None:
         """Stop reporting and release the queue. Safe to call more than once."""
-        if self._closed:
-            return
-        self._closed = True
-        if self._reporter is not None:
-            self._reporter.close()
-            self._reporter = None
-        self._source = None
+        with self._lock:
+            self._closed = True
+            reporter, self._reporter = self._reporter, None
+            self._source = None
+        if reporter is not None:
+            reporter.close()

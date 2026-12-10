@@ -219,6 +219,14 @@ def _result_from_task(task) -> SendMessageResult:
     )
 
 
+def _artifact_key(artifact: ReceivedArtifact, origin: str, index: int) -> tuple[str, str | int]:
+    if artifact.artifact_id.strip():
+        return "id", artifact.artifact_id
+    if artifact.name and artifact.name.strip():
+        return "name", artifact.name
+    return origin, index
+
+
 class StreamResult:
     """Accumulate canonical evidence from snapshots and streamed changes."""
 
@@ -227,8 +235,8 @@ class StreamResult:
         self.state = ""
         self.metadata = {}
         self.status_message = None
-        self.snapshot_artifacts = {}
-        self.streamed_artifacts = {}
+        self._artifacts = {}
+        self._streamed_keys = set()
         self.messages = []
         self._message_indexes = {} if deduplicate_messages else None
 
@@ -238,10 +246,15 @@ class StreamResult:
         self.state = _extract_task_state(task) or self.state
         self.status_message = _message_content(task.status.message)
         self.metadata = _merge_task_metadata(task, self.metadata)
-        self.snapshot_artifacts = {
-            artifact.artifact_id: artifact
-            for artifact in map(_received_artifact, task.artifacts)
-        }
+        accepted_artifacts = []
+        for index, raw_artifact in enumerate(task.artifacts):
+            artifact = _received_artifact(raw_artifact)
+            key = _artifact_key(artifact, "snapshot", index)
+            if key in self._streamed_keys:
+                continue
+            self._artifacts[key] = artifact
+            accepted_artifacts.append(artifact)
+        return accepted_artifacts
 
     def on_message(self, message):
         received = ReceivedMessage(message=_message_content(message))
@@ -260,10 +273,8 @@ class StreamResult:
 
     def on_artifact(self, update):
         chunk = _received_artifact(update.artifact)
-        previous = self.streamed_artifacts.get(chunk.artifact_id)
-        if previous is None:
-            # A subscription may start with a snapshot and only then receive a new chunk.
-            previous = self.snapshot_artifacts.get(chunk.artifact_id)
+        key = _artifact_key(chunk, "stream", len(self._streamed_keys))
+        previous = self._artifacts.get(key)
         artifact = chunk
         if update.append and previous is not None:
             artifact = replace(
@@ -274,14 +285,12 @@ class StreamResult:
                 metadata={**previous.metadata, **chunk.metadata},
                 extensions=chunk.extensions or previous.extensions,
             )
-        self.streamed_artifacts[chunk.artifact_id] = artifact
+        self._artifacts[key] = artifact
+        self._streamed_keys.add(key)
         return chunk
 
-    def artifacts(self):
-        return self.snapshot_artifacts | self.streamed_artifacts
-
     def result(self):
-        artifacts = self.artifacts()
+        artifacts = self._artifacts
         received = list(self.messages)
         if self.task is not None or artifacts or self.status_message is not None:
             received.append(ReceivedMessage(
@@ -305,15 +314,15 @@ class StreamResult:
 
     def send_events(self, response, agent_name):
         if response.HasField("task"):
-            self.on_task(response)
+            artifacts = self.on_task(response)
             task = response.task
             yield EventType.AGENT_STATUS_UPDATE, {
                 "agent": agent_name, "task_id": task.id, "context_id": task.context_id,
                 "state": self.state, "is_final": _is_terminal_state(self.state),
-                "text": _text_from_artifacts(self.artifacts()) or "",
+                "text": _text_from_artifacts(self._artifacts) or "",
                 "metadata": dict(self.metadata),
             }
-            for artifact in self.snapshot_artifacts.values():
+            for artifact in artifacts:
                 yield EventType.AGENT_ARTIFACT_UPDATE, self.artifact_event(
                     artifact, agent_name, append=False, last_chunk=True,
                 )

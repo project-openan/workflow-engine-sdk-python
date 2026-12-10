@@ -1133,9 +1133,12 @@ def test_a_reporting_session_is_off_without_an_identity(tmp_path, monkeypatch):
         reporting.close()
 
 
-def test_a_new_identity_replaces_the_sessions_reporter(tmp_path, monkeypatch):
+def test_changed_identity_keeps_existing_runs_reportable(tmp_path, monkeypatch):
+    delivered = []
+
     def center(request):
         events = _batch(request)
+        delivered.extend(events)
         return _ack(events, events[-1]["seq"])
 
     client = httpx.Client
@@ -1144,12 +1147,24 @@ def test_a_new_identity_replaces_the_sessions_reporter(tmp_path, monkeypatch):
     base = ENDPOINT.rsplit("/api/v1/", 1)[0]
     reporting = CenterExecutionReporting(base, "token-value", spool=tmp_path)
     try:
-        first = reporting.for_psop(_reporting_identity())
+        workflow = _reporting_identity()
+        first = reporting.for_psop(workflow)
+        runs = [first.begin(workflow, str(uuid4())) for _ in range(2)]
         other = reporting.for_psop(_reporting_identity(source="urn:openan:host:identity-" + "f" * 64))
-        assert other is not None and other is not first
-        assert reporting.active_reporter() is other
+        for run in runs:
+            run.finish("succeeded")
+        assert other is None
+        assert reporting.active_reporter() is first
+        assert reporting.for_psop(workflow) is first
+        assert all(first.await_delivery(run.execution_id, 5) for run in runs)
     finally:
         reporting.close()
+    for run in runs:
+        events = [event for event in delivered if event["subject"] == run.execution_id]
+        assert [event["type"] for event in events] == [
+            PREFIX + "execution.started.v1", PREFIX + "execution.finished.v1",
+        ]
+        assert [event["seq"] for event in events] == ["1", "2"]
 
 @pytest.mark.asyncio
 async def test_an_async_auth_provider_is_asked_for_its_headers(tmp_path, monkeypatch):

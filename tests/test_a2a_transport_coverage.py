@@ -1436,19 +1436,45 @@ async def test_stream_status_preserves_task_identity_and_metadata_like_java():
 
 
 async def test_stream_artifact_wins_over_lagging_terminal_task_snapshot():
+    terminal = _task_snapshot(text="stale", state=TaskState.TASK_STATE_COMPLETED)
+    terminal.task.artifacts.add(artifact_id="a2").parts.add().text = " conclusion"
     transport, client = _transport_with([
         _artifact_response(text="part one ", append=False),
         _artifact_response(text="part two", append=True),
-        _task_snapshot(text="part one "),
+        terminal,
     ])
-    try:
+    progress = []
+    async with transport:
+        result = await transport.consume_stream(client, object(), lambda kind, event: progress.append((kind, event)))
+    assert result.text == "part one part two conclusion"
+    assert result.received_messages[-1].outputs() == ("part one ", "part two", " conclusion")
+    assert [
+        (event["artifact_id"], event["text"], event["append"])
+        for kind, event in progress if kind == EventType.AGENT_ARTIFACT_UPDATE
+    ] == [("a1", "part one ", False), ("a1", "part two", True), ("a2", " conclusion", False)]
+
+
+@pytest.mark.parametrize("mode", ["idless", "anonymous", "snapshots", "mixed", "stale_terminal"])
+async def test_stream_preserves_distinct_artifacts_across_event_forms(mode):
+    if mode in {"idless", "anonymous"}:
+        first = _task_snapshot(artifact_id="", artifact_name="city-a" if mode == "idless" else "", text="first;")
+        second = first.task.artifacts.add(name="city-b" if mode == "idless" else "")
+        second.parts.add().text = "second;"
+        wire = [first]
+    elif mode == "stale_terminal":
+        last = _task_snapshot(artifact_id="b", text="second;")
+        last.task.artifacts.add(artifact_id="a").parts.add().text = "stale;"
+        wire = [_artifact_response(artifact_id="a", text="first;"), last]
+    else:
+        first = _task_snapshot(artifact_id="a", text="first;")
+        last = (_task_snapshot(artifact_id="b", text="second;") if mode == "snapshots"
+                else _artifact_response(artifact_id="b", text="second;"))
+        wire = [first, last]
+    transport, client = _transport_with(wire)
+    async with transport:
         result = await transport.consume_stream(client, object())
-    finally:
-        await transport.close()
-    assert result.text == "part one part two"
-    assert result.received_messages[-1].outputs() == ("part one ", "part two")
-
-
+    assert result.text == "first;second;"
+    assert result.received_messages[-1].outputs() == ("first;", "second;")
 
 @pytest.mark.parametrize("secure", [False, True], ids=["plaintext", "mtls"])
 async def test_grpc_agentcard_dispatches_real_task_and_closes_channel(tmp_path, secure):

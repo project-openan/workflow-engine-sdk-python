@@ -454,6 +454,8 @@ reporting = CenterExecutionReporting(
 
 - The default center session captures node status and readable summaries. Use `ContentCapture()` for
   status only, or name approved structured output fields as shown above for detailed replay.
+- The first authorized PSOP binds the session to its reporting identity. If a later PSOP supplies
+  a different identity, `for_psop` returns `None` and existing runs continue reporting.
 - The spool defaults to `~/.openan/execution-events`. `OPENAN_EXECUTION_SPOOL` changes the root.
   Host processes sharing a reporting identity use distinct, stable `OPENAN_EXECUTION_INSTANCE` values
   or separate spool directories.

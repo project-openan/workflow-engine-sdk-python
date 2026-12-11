@@ -516,7 +516,8 @@ async def test_owns_client_real_transport_step_failure_emits_error():
             AgentInterface(url="https://agent.example/a2a", protocol_binding="HTTP+JSON")
         ],
     )
-    events = await _drain(execute_psop(_simple_workflow(), [agent_card], control))
+    cards = [{"name": "unrelated", "capabilities": "not a protobuf message"}, agent_card]
+    events = await _drain(execute_psop(_simple_workflow(), cards, control))
     types = [e["type"] for e in events]
 
     assert control.tasks == 1

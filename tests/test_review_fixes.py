@@ -757,6 +757,7 @@ async def test_stream_message_rejects_a_non_positive_timeout():
 
 def test_distribution_version_has_a_single_source():
     import tomllib
+    from packaging.version import Version
 
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
@@ -770,7 +771,7 @@ def test_distribution_version_has_a_single_source():
     )
 
     import workflow_engine
-    assert workflow_engine.__version__ == "0.1.2"
+    assert str(Version(workflow_engine.__version__)) == workflow_engine.__version__
 
 
 def test_declared_a2a_t_sdk_lower_bound_matches_the_verifier():

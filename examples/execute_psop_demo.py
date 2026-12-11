@@ -68,17 +68,17 @@ async def on_finish(result, events):
 async def main():
     a2at_client = A2ATClient(env_path=Path("a2at.env"))
 
-    # 1. Fetch AgentCards from the registry center
-    registry = RegistryClient(url="https://127.0.0.1:5000")
-    agent_cards = await registry.fetch_agent_cards()
-
-    # 2. Load a workflow from the orchestration center
+    # 1. Load a workflow from the orchestration center
     workflow = await load_psop(
         base_url="http://127.0.0.1:5001",
         psop_id="your-psop-id-here",
         access_token="your-token-if-auth-enabled",
         ssl_verify=False,  # self-signed cert in dev
     )
+
+    # 2. Pass the raw catalogue to execute_psop for workflow-scoped validation.
+    registry = RegistryClient(url="https://127.0.0.1:5000")
+    agent_cards = await registry.fetch_raw_agent_cards() if workflow.referenced_agent_names() else []
 
     # 3. Execute: drain the async iterator to drive execution
     async for event in execute_psop(

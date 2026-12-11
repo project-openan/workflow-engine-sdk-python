@@ -18,10 +18,9 @@
 """Quick start example for the Workflow Execution Engine SDK.
 
 This example shows the basic flow:
-1. Fetch AgentCards from the registry center
+1. Load the workflow and select its AgentCards from the registry
 2. Create a WorkflowEngineClient
-3. Implement a ControlPoint (decision layer)
-4. Load a workflow and execute it
+3. Execute with a ControlPoint
 """
 
 import asyncio
@@ -39,7 +38,9 @@ from workflow_engine import (
     RouteDecision,
     WorkflowEngineClient,
     WorkflowExecutor,
+    load_psop,
 )
+from workflow_engine.client.agentcard_normalizer import agent_card_name
 
 
 class MyControlPoint(ControlPoint):
@@ -66,9 +67,16 @@ class MyControlPoint(ControlPoint):
 async def main():
     a2at_client = A2ATClient(env_path=Path("a2at.env"))
 
-    # 1. Fetch AgentCards from the registry center
+    # 1. Load the workflow and scope its raw registry cards.
+    workflow = await load_psop(
+        base_url="http://127.0.0.1:5001",
+        psop_id="your-psop-id-here",
+        access_token="your-access-token-if-auth-enabled",
+    )
     registry = RegistryClient(url="https://127.0.0.1:5000")
-    agent_cards = await registry.fetch_agent_cards()
+    names = workflow.referenced_agent_names()
+    raw_cards = await registry.fetch_raw_agent_cards() if names else []
+    agent_cards = [card for card in raw_cards if agent_card_name(card) in names]
 
     # 2. Build a shared transport, then the workflow facade on top
     transport = A2ATransport(
@@ -77,15 +85,7 @@ async def main():
     )
     engine_client = WorkflowEngineClient(transport)
 
-    # 3. Load a workflow from the orchestration center (external API)
-    from workflow_engine import load_psop
-    workflow = await load_psop(
-        base_url="http://127.0.0.1:5001",
-        psop_id="your-psop-id-here",
-        access_token="your-access-token-if-auth-enabled",
-    )
-
-    # 4. Execute the workflow
+    # 3. Execute the workflow
     executor = WorkflowExecutor(
         workflow=workflow,
         control_point=MyControlPoint(a2at_client),

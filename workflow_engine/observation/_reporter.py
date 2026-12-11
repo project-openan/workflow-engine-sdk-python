@@ -120,14 +120,17 @@ class ExecutionReporter:
         self._quarantined = self._spool / "rejected"
         self._closing = Event()
         self._stop_sender = Event()
+        self._sender_finished = Event()
+        self._outbox_empty = Event()
         self._writer = Thread(target=self._run_worker, args=(self._write,),
                               name="execution-event-spool", daemon=True)
-        self._sender = Thread(target=self._run_worker, args=(self._send,),
+        self._sender = Thread(target=self._run_worker, args=(self._send,), kwargs={"sender": True},
                               name="execution-event-http", daemon=True)
         self._lease = SpoolLease(self._spool)
         self._active_workers = 2
         try:
             self._spool_bytes = sum(path.stat().st_size for path in self._spool.glob("*/*.json"))
+            self._update_outbox_status()
             self._writer.start()
             self._sender.start()
         except BaseException:
@@ -135,20 +138,24 @@ class ExecutionReporter:
             self._stop_sender.set()
             for worker in (self._writer, self._sender):
                 if worker.ident is None:
-                    self._worker_stopped()
+                    self._worker_stopped(sender=worker is self._sender)
             raise
 
-    def _run_worker(self, work):
+    def _run_worker(self, work, *, sender=False):
         try:
             work()
         finally:
-            self._worker_stopped()
+            self._worker_stopped(sender=sender)
 
-    def _worker_stopped(self):
+    def _worker_stopped(self, *, sender):
         with self._state:
+            if sender:
+                self._sender_finished.set()
+                self._state.notify_all()
             self._active_workers -= 1
-            if self._active_workers == 0:
-                self._lease.close()
+            last_worker = self._active_workers == 0
+        if last_worker:
+            self._lease.close()
 
     def begin(
         self,
@@ -205,29 +212,61 @@ class ExecutionReporter:
         deadline = time.monotonic() + max(0, timeout)
         with self._state:
             self._state.wait_for(
-                lambda: execution_id in self._completed or self._stop_sender.is_set(),
+                lambda: execution_id in self._completed or self._sender_finished.is_set(),
                 timeout=max(0, deadline - time.monotonic()),
             )
             return self._completed.get(execution_id, False)
 
-    def close(self, timeout: float = 7) -> bool:
-        """Persist accepted observations and give their sender the remaining shutdown budget."""
+    def close(
+        self, timeout: float = 7, *,
+        persist_timeout: float | None = None,
+        delivery_timeout: float | None = None,
+        shutdown_timeout: float | None = None,
+    ) -> bool:
+        """Request shutdown and report whether the pending queue drained within the budget.
+
+        By default all stages share ``timeout``. An explicit stage timeout gives that stage
+        its own budget. A writer timeout skips delivery waiting, but the writer continues
+        processing accepted events. Only events committed to disk can replay after process exit.
+        """
         deadline = time.monotonic() + max(0, timeout)
+
+        def budget(stage_timeout):
+            return max(0, deadline - time.monotonic()) if stage_timeout is None else max(0, stage_timeout)
+
         with self._state:
             self._closing.set()
-        self._writer.join(max(0, deadline - time.monotonic()))
+        persisted = self.wait_persisted(budget(persist_timeout))
         with self._state:
-            drained = not self._writer.is_alive() and self._state.wait_for(
-                self._spool_empty, timeout=max(0, deadline - time.monotonic()),
-            )
+            if persisted:
+                self._state.wait_for(
+                    lambda: (self._outbox_empty.is_set() or self._sender_finished.is_set()
+                             or self._stop_sender.is_set()),
+                    timeout=budget(delivery_timeout),
+                )
+            drained = persisted and self._outbox_empty.is_set()
             self._stop_sender.set()
             self._state.notify_all()
-        self._sender.join(max(0, deadline - time.monotonic()))
+        self.wait_closed(budget(shutdown_timeout))
         return drained
 
-    def _spool_empty(self):
-        with self._disk_lock:
-            return self._spool_bytes == 0
+    def wait_persisted(self, timeout: float | None = None) -> bool:
+        """After requesting shutdown, wait for the writer to process its accepted queue."""
+        self._writer.join(None if timeout is None else max(0, timeout))
+        return not self._writer.is_alive()
+
+    def wait_closed(self, timeout: float | None = None) -> bool:
+        """Wait for both workers to exit and release the spool lease after shutdown."""
+        deadline = None if timeout is None else time.monotonic() + max(0, timeout)
+        for worker in (self._writer, self._sender):
+            worker.join(None if deadline is None else max(0, deadline - time.monotonic()))
+        return not self._writer.is_alive() and not self._sender.is_alive()
+
+    def _update_outbox_status(self):
+        if self._spool_bytes == 0:
+            self._outbox_empty.set()
+        else:
+            self._outbox_empty.clear()
 
     def _mark_delivery(self, execution_id, confirmed):
         with self._state:
@@ -277,6 +316,7 @@ class ExecutionReporter:
                 path, event, content, self._quarantined, self._spool_bytes,
                 self._max_spool_bytes, replace=replace,
             )
+            self._update_outbox_status()
             return written
 
     def _acknowledge(self, paths):
@@ -292,6 +332,7 @@ class ExecutionReporter:
                 paths[0].parent.rmdir()
             except OSError:
                 pass
+            self._update_outbox_status()
 
     def _set_aside(self, folder, code):
         """Stop reporting a run the center will never accept; keep its events for inspection."""
@@ -301,6 +342,7 @@ class ExecutionReporter:
             size = sum(path.stat().st_size for path in folder.glob("*.json"))
             folder.rename(self._quarantined / folder.name)
             self._spool_bytes -= size
+            self._update_outbox_status()
         self._mark_delivery(folder.name, False)
         logger.warning("Execution {} was set aside as rejected ({}); its pending observations are "
                        "kept under {}", folder.name, code, self._quarantined)
@@ -387,11 +429,11 @@ class ExecutionReporter:
                 terminal_confirmed = True
             acknowledged.append(path)
         self._record_missing(folder, batch.events[0], ack, contiguous)
-        with self._state:
-            self._acknowledge(acknowledged)
-            if terminal_confirmed:
-                self._mark_delivery(batch.execution_id, True)
-            else:
+        self._acknowledge(acknowledged)
+        if terminal_confirmed:
+            self._mark_delivery(batch.execution_id, True)
+        else:
+            with self._state:
                 self._state.notify_all()
         if not acknowledged and contiguous < int(batch.events[0]["seq"]):
             return 1
@@ -520,19 +562,43 @@ class CenterExecutionReporting:
             return self._reporter
 
     def active_reporter(self) -> ExecutionReporter | None:
-        """The reporter every run of this session shares, or ``None`` before a PSOP authorizes it."""
+        """Return the shared reporter, if authorized and the session is open."""
         with self._lock:
-            return self._reporter
+            return None if self._closed else self._reporter
 
     def is_enabled(self) -> bool:
         """Whether this session reports its runs."""
         return self.active_reporter() is not None
 
-    def close(self) -> None:
-        """Stop reporting and release the queue. Safe to call more than once."""
+    def close(
+        self, timeout: float = 7, *,
+        persist_timeout: float | None = None,
+        delivery_timeout: float | None = None,
+        shutdown_timeout: float | None = None,
+    ) -> None:
+        """Request reporter shutdown. Use :meth:`wait_closed` to confirm lease release."""
         with self._lock:
+            if self._closed:
+                return
             self._closed = True
-            reporter, self._reporter = self._reporter, None
+            reporter = self._reporter
             self._source = None
         if reporter is not None:
-            reporter.close()
+            reporter.close(timeout, persist_timeout=persist_timeout,
+                           delivery_timeout=delivery_timeout, shutdown_timeout=shutdown_timeout)
+
+    def wait_persisted(self, timeout: float | None = None) -> bool:
+        """Wait for the writer after this session has requested shutdown."""
+        with self._lock:
+            if not self._closed:
+                return False
+            reporter = self._reporter
+        return reporter is None or reporter.wait_persisted(timeout)
+
+    def wait_closed(self, timeout: float | None = None) -> bool:
+        """Wait for this session's reporter to stop and release its spool lease."""
+        with self._lock:
+            if not self._closed:
+                return False
+            reporter = self._reporter
+        return reporter is None or reporter.wait_closed(timeout)

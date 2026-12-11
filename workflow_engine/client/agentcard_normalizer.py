@@ -89,7 +89,14 @@ def _normalize_security_requirements(sec_reqs: Any) -> List[Dict[str, Any]]:
     return result
 
 
-def normalize_agent_dict(agent_dict: Dict[str, Any]) -> Dict[str, Any]:
+def agent_card_name(card: Any) -> str | None:
+    name = card.get("name") if isinstance(card, dict) else getattr(card, "name", None)
+    return name if isinstance(name, str) else None
+
+
+def normalize_agent_dict(
+    agent_dict: Dict[str, Any], *, infer_security_requirements: bool = False,
+) -> Dict[str, Any]:
     """Normalize an AgentCard dict to protobuf-compatible format."""
     if not isinstance(agent_dict, dict):
         return agent_dict
@@ -98,4 +105,7 @@ def normalize_agent_dict(agent_dict: Dict[str, Any]) -> Dict[str, Any]:
         result["securitySchemes"] = _normalize_security_schemes(result["securitySchemes"])
     if "securityRequirements" in result:
         result["securityRequirements"] = _normalize_security_requirements(result["securityRequirements"])
+    schemes = result.get("securitySchemes")
+    if infer_security_requirements and isinstance(schemes, dict) and schemes and not result.get("securityRequirements"):
+        result["securityRequirements"] = [{"schemes": {scheme: {} for scheme in schemes}}]
     return result

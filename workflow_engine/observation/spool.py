@@ -7,10 +7,31 @@ import errno
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
+from weakref import WeakSet
 
 from ._events import LIFECYCLE_EVENTS
 
 LIFECYCLE_HEADROOM_PERCENT = 10
+_lease_registry_lock = Lock()
+_live_leases = WeakSet()
+
+
+def _close_inherited_leases() -> None:
+    # A fork shares the open file description. Close the child's copy without
+    # unlocking the parent's lease, even if the child never calls exec().
+    try:
+        for lease in list(_live_leases):
+            lease._file.close()
+        _live_leases.clear()
+    finally:
+        _lease_registry_lock.release()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=_lease_registry_lock.acquire,
+                        after_in_parent=_lease_registry_lock.release,
+                        after_in_child=_close_inherited_leases)
 
 
 class SpoolInUseError(OSError):
@@ -19,6 +40,15 @@ class SpoolInUseError(OSError):
 
 class SpoolLease:
     def __init__(self, namespace: Path):
+        # Coordinate descriptor creation with fork, including the interval
+        # between opening the file and recording the acquired lease.
+        with _lease_registry_lock:
+            self._file = self._acquire(namespace)
+            if hasattr(os, "register_at_fork"):
+                _live_leases.add(self)
+
+    @staticmethod
+    def _acquire(namespace: Path):
         # Keep the lock file in place: unlinking it would allow a second process to lock
         # a different file while the first owner still has its descriptor open.
         lock_file = (namespace / "owner.lock").open("a+b")
@@ -37,10 +67,12 @@ class SpoolLease:
             if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
                 raise SpoolInUseError("Execution spool namespace is already owned") from error
             raise
-        self._file = lock_file
+        return lock_file
 
     def close(self) -> None:
-        self._file.close()
+        with _lease_registry_lock:
+            self._file.close()
+            _live_leases.discard(self)
 
 
 def persist_event(path, event, content, quarantined, used_bytes, quota, *, replace):

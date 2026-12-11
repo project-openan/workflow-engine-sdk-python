@@ -250,8 +250,8 @@ class RegistryClient:
             crl_path,
         )
 
-    async def fetch_agent_cards(self) -> "list[AgentCard]":
-        """Fetch all AgentCards as protobuf objects."""
+    async def fetch_raw_agent_cards(self) -> list:
+        """Fetch the registry catalogue without decoding individual AgentCards."""
         import httpx
 
         logger.info(f"[Registry] Fetching all agent cards from {self.url}")
@@ -267,8 +267,17 @@ class RegistryClient:
             )
             resp.raise_for_status()
             data = resp.json()
+            if not isinstance(data, dict):
+                raise ValueError("Registry AgentCard response must be an object")
             raw_cards = data.get("agentCards", data.get("data", []))
+        if not isinstance(raw_cards, list):
+            raise ValueError("Registry AgentCard catalogue must be a list")
         logger.info(f"[Registry] Received {len(raw_cards)} agent card(s)")
+        return raw_cards
+
+    async def fetch_agent_cards(self) -> "list[AgentCard]":
+        """Fetch all AgentCards as protobuf objects."""
+        raw_cards = await self.fetch_raw_agent_cards()
         from a2a.types import AgentCard
         from google.protobuf.json_format import Parse
 

@@ -42,6 +42,8 @@ python scripts/check_distribution.py dist
 
 遍历 `execute_psop(workflow, agent_cards, callbacks)` 驱动一次运行，`on_finish` 可读取 `ExecutionResult` 和收集到的事件。`WorkflowExecutor` 提供直接执行入口，SDK 的 `WorkflowEngineClient` 负责 A2A 派发、任务关联和协商。
 
+从注册中心读取卡片时，可把 `RegistryClient.fetch_raw_agent_cards()` 的结果交给 `execute_psop`。SDK 会按 PSOP 的远程节点引用筛选后再校验。自行创建 transport 时，可用 `Workflow.referenced_agent_names()` 先筛选目录。
+
 宿主可实现 `WorkflowExecutionClient` 并通过 `engine_client` 注入。一个内置 `WorkflowEngineClient` 同时绑定一个执行，多个并行运行分别使用独立的 client。宿主负责关闭自己提供的 client，runner 关闭它内部创建的 client。自定义 client 可实现 `map_task_failure(error) -> TaskResult | None`，将已识别的协议错误写入执行历史。返回 `None` 时由执行器处理通用错误，`BusinessFailure` 在核心中优先处理。
 
 宿主需要独立映射错误时，从 `workflow_engine.client` 导入 `map_task_failure`，以 `map_protocol_failure=map_task_failure` 传给 `failure_to_task_result()`。这样可保留 A2A 错误码，其他异常由核心按通用规则处理。
@@ -93,5 +95,6 @@ workflow = await load_psop(center, selected_id, auth_provider=auth)
 - 会话绑定首次获准上报的 PSOP 所提供的身份。后续 PSOP 返回不同身份时，`for_psop` 返回 `None`，已开始的运行继续上报。
 - 缓存默认位于 `~/.openan/execution-events`。`OPENAN_EXECUTION_SPOOL` 可调整根目录。多个进程共用上报身份时，分别设置持久的 `OPENAN_EXECUTION_INSTANCE`，或使用不同的 spool 目录。
 - 执行和上报分别处理。需要确认送达时，通过 `asyncio.to_thread(reporter.await_delivery, execution_id, timeout)` 等待一次运行的完整确认。宿主停机时使用 `await asyncio.to_thread(reporting.close)`，为上报线程和异步认证回调留出收尾时间。
+- 关闭默认共用一个超时预算。可分别传入 `persist_timeout`、`delivery_timeout`、`shutdown_timeout` 为写盘、送达和线程退出设置独立预算。用 `wait_persisted(timeout)` 确认写盘线程已处理完队列，用 `wait_closed(timeout)` 确认线程已退出并释放独占锁。两种等待都应通过 `asyncio.to_thread` 调用。直接使用 `ExecutionReporter` 时，`close(timeout)` 的返回值表示待发送队列是否排空。使用相同端点、上报身份和 spool 根目录重启后，已落盘的待确认事件会重试。
 
 独立签发上报 token 和 source 的宿主也可直接使用 `ExecutionReporter`。完整演示见 [SPN 场景](../samples/README.md)，包括真实 A2A-T HTTP 交互和模拟诊断结果。

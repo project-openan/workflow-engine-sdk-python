@@ -18,7 +18,7 @@ The host owns:
 - local work in `on_self_task` and per-edge decisions in `on_route`;
 - when independent Authorization-T and Notification-T operations run and whether their failures matter to host policy.
 
-The engine depends only on the current `a2a-t-sdk` core metadata model. `A2atMessages` converts typed `MetadataContent` and reads canonical `NegotiationContext`; it does not generate prompts, invoke an LLM, validate business semantics, or use the deprecated state-machine negotiation API. Those content operations remain in host code.
+The engine depends only on the current `a2a-t-sdk` core metadata model. `A2atMessages` converts typed `MetadataContent` and reads canonical `NegotiationContext`; it does not generate prompts, invoke an LLM, validate business semantics, or use the removed state-machine negotiation API. Those content operations remain in host code.
 
 ## 2. Architecture
 
@@ -42,8 +42,10 @@ The A2A transport owns connection lifetimes for HTTP+JSON, JSON-RPC, and gRPC. A
 stream reducer projects task snapshots, status events, standalone messages, and artifact
 chunks for both send and subscription paths. A streamed artifact takes precedence over
 a snapshot of the same artifact; other snapshot artifacts are retained. Match the Java
-channel policy for gRPC: verified TLS by default, optional mTLS, plaintext when verification
-is explicitly disabled, and an error for CRL configuration that the runtime cannot enforce.
+channel policy for gRPC: verified TLS by default and optional mTLS. With `ssl_verify=False`, a
+plaintext target (`grpc://` or a bare host:port) uses an insecure channel, while an explicit
+`https://`/`grpcs://` target is rejected; CRL configuration is rejected by the default gRPC
+transport.
 
 Execution reporting is a host-owned side channel. Per-run event translation, credentials,
 atomic spool writes, and HTTP batch delivery live under `workflow_engine.observation`. The runner feeds raw
@@ -80,11 +82,11 @@ WorkflowInput
       error / error_code / error_details
 ```
 
-Remote A2A messages are reduced to `ReceivedMessage` snapshots. Message metadata, task metadata, and artifact metadata remain at their original levels. Outputs are projected from final message parts when no artifact exists, or from artifacts when they do. Failed status messages remain evidence and do not become business output.
+Remote A2A messages are reduced to `ReceivedMessage` snapshots. Message metadata, task metadata, and artifact metadata remain at their original levels. Outputs are projected from final message parts when no artifact exists, or from artifacts when they do. Failed status messages remain in `received_messages` as evidence and are not projected into execution-history `outputs`; however, `upstream_results` exposes each task result's permitted outputs from its received messages, so a host aggregating `upstream_results` should check the task `status` before treating `outputs` as business data.
 
 ## 5. Scheduling and routing
 
-All root steps start independently. A step becomes ready after every activated predecessor has produced a result. Ready steps run in parallel; subtasks within a step also run in parallel.
+All root steps start independently. A step becomes ready after every activated ancestor has produced a result. Ready steps run in parallel; subtasks within a step also run in parallel.
 
 - `ALL_SUCCESS`: all subtasks must succeed.
 - `ANY_SUCCESS`: the first success wins and unfinished sibling calls are cancelled.
@@ -156,3 +158,9 @@ is set aside. Execution outcomes remain independent of reporting success.
 The projection preserves logical task IDs, step information, progress, and terminal outcomes.
 The center persists the resulting record and serves replay. The SDK runs the selected PSOP and
 dispatches A2A tasks from the host.
+
+`CenterExecutionReporting` defaults to `ContentCapture.summaries()`: readable summaries and no structured
+outputs. `ContentCapture(content_chars=0, output_keys=None)` (the constructor default) keeps no text but
+allows every non-sensitive structured output key; pass an empty whitelist, for example
+`ContentCapture(0, ())`, for status-only reporting. Hosts that need structured replay name the keys they
+approve.

@@ -22,10 +22,12 @@ from workflow_engine.core.models import MessageContent, ReceivedMessage, _part_v
 
 
 class ContentCapture:
-    """Which task content to report. The default reports status only.
+    """Which task content to report.
 
-    ``None`` output keys means every scalar or structured output key, an empty collection means
-    no outputs, anything else is a whitelist. A ``content_chars`` of ``0`` keeps no task text.
+    The constructor defaults keep no task text (``content_chars=0``) and allow every scalar or
+    structured output key (``output_keys=None``). Use :meth:`summaries` for readable text and no
+    structured outputs, :meth:`all` for both, or ``ContentCapture(0, ())`` for status only.
+    An empty collection means no outputs, anything else is a whitelist.
     """
 
     #: Characters the center accepts in one top-level ``summary`` field.
@@ -47,7 +49,7 @@ class ContentCapture:
     def __init__(self, content_chars: int = 0, output_keys=None):
         # ``0`` keeps reporting status-only; a positive budget captures each task's readable text.
         self._content_chars = max(0, min(content_chars, self.MAX_CONTENT_CHARS))
-        # ``None`` reports every output key; a frozenset is a whitelist (empty by default).
+        # ``None`` reports every output key; an empty frozenset reports none; anything else is a whitelist.
         self._output_keys = None if output_keys is None else frozenset(output_keys)
 
     @property

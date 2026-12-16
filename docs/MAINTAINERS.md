@@ -2,6 +2,9 @@
 
 This file lists the maintainers of this repository. Maintainers have write access and are responsible for reviewing and merging contributions. Changes to this file are made by pull request and reviewed by the existing maintainers.
 
+For a report that must be handled privately, contact the security address in
+[SECURITY.md](../SECURITY.md) and ask for it to be routed to the relevant maintainer.
+
 | Organization | Name | GitHub Handle |
 | ------------ | ---- | ------------- |
 | Huawei  | Fei Guo | @guofei66 |

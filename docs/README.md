@@ -1,5 +1,7 @@
 # 文档索引 / Documentation
 
+`DESIGN_zh.md` 与 `DEVELOPER_GUIDE_zh.md` 为中文精简版，完整示例与细节见对应英文文档。
+
 | 文档 / Document | 简体中文 | English |
 | --- | --- | --- |
 | 项目概览 / Overview | [中文 README](../README.md) | [English README](README_en.md) |

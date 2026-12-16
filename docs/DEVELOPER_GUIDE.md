@@ -124,6 +124,8 @@ Unconditional edges never invoke this callback. Multiple conditional edges may b
 ### `on_negotiation(request) -> NegotiationReply`
 
 Use the host's A2A-T SDK to process `request.received` and generate a final reply for the same negotiation. `request.previous_exchanges` is ordered history; `remaining_wait_seconds` is the remaining engine budget.
+The snippet assumes `Part` from `a2a.types`, `A2ATExtension`/`A2atMessages`/`NegotiationReply` from
+`workflow_engine`, and the host's configured `a2at_client` are already in scope.
 
 ```python
 async def on_negotiation(self, request):
@@ -181,7 +183,7 @@ async def on_negotiation(self, request):
     return NegotiationReply.send(content)
 ```
 
-The host validates and interprets the proposal before deciding. Generate Reject or Abort with the corresponding current content API. Accept, Reject, and Abort reuse the received `id`, `round`, and `maxRounds`; the SDK stamps only the terminal `performative`. Do not call the deprecated `start_negotiation`, `receive_negotiation`, or `continue_negotiation` methods, and do not send the legacy `negotiationId/status/extra` shape.
+The host validates and interprets the proposal before deciding. Generate Reject or Abort with the corresponding current content API. Accept, Reject, and Abort reuse the received `id`, `round`, and `maxRounds`; the SDK stamps only the terminal `performative`. Do not call the removed `start_negotiation`, `receive_negotiation`, or `continue_negotiation` methods, and do not send the legacy `negotiationId/status/extra` shape.
 
 To stop locally without claiming that a protocol Abort was sent:
 
@@ -232,7 +234,9 @@ One `WorkflowEngineClient` may be bound to only one active `WorkflowExecutor` at
 
 `WorkflowExecutionClient` describes the dispatch, timeout, and binding methods accepted by `WorkflowExecutor` and `execute_psop`. The host owns any client it passes in. A custom client can implement `map_task_failure(error: BaseException) -> TaskResult | None` to include safe protocol error codes and details in execution history. Return a failed `TaskResult` for recognized errors and `None` to use the executor's default mapping. Clients with no protocol-specific mapping can omit the method.
 
-For standalone error mapping, import `map_task_failure` from `workflow_engine.client`. Pass it as `map_protocol_failure=map_task_failure` to `failure_to_task_result()` to keep A2A codes and fall back to the core mapping for other errors.
+For standalone error mapping, import `map_task_failure` from `workflow_engine.client` and
+`failure_to_task_result` from `workflow_engine.core.failure_mapping`. Pass `map_protocol_failure=map_task_failure` to
+`failure_to_task_result()` to keep A2A codes and fall back to the core mapping for other errors.
 
 ## 5. Event contract
 
@@ -303,6 +307,8 @@ Use three transport instances for workflow tasks, Authorization-T, and Notificat
 ## 7. Existing task operations
 
 ```python
+from a2a.types.a2a_pb2 import ListTasksRequest
+
 task = await client.get_task(agent, task_id)
 tasks = await client.list_tasks(agent, ListTasksRequest(page_size=20))
 cancelled = await client.cancel_task(agent, task_id)
@@ -361,7 +367,9 @@ Set `WORKFLOW_ENGINE_PROTOCOL_LOGGING=true` to log pretty-printed final A2A requ
 
 Remote A2A failures use `a2a.<reason>` or `a2a.http.<status>` when no reason is present. `error_details` follows the Java SDK's `httpStatus`, `code`, `status`, `reason`, `domain`, `details`, and `retryAfter` names. A response stream with no protocol event fails as `a2a.empty_stream`.
 
-`RegistryClient`, `load_psop`, and `search_psop` accept `connect_timeout_seconds` and `read_timeout_seconds` (both default to 30 seconds). Both must be positive.
+`RegistryClient` and `load_psop` accept `connect_timeout_seconds` and `read_timeout_seconds` (both default to 30
+seconds). `search_psop` defaults to a 30-second connect timeout and a 120-second read timeout because the center
+ranks its catalog with a language model. All timeout values must be positive.
 
 ## 10. Workflow retrieval and center authentication
 
@@ -409,7 +417,7 @@ Pass the raw catalogue to `execute_psop` so it selects referenced cards before v
 When constructing a transport yourself, use `Workflow.referenced_agent_names()` to scope the catalogue.
 
 The example above is the host-managed path: one session, with the host acquiring and caching the
-token itself. The SDK also ships `OrchestrationAccountAuth` (0.1.1 and later), which owns that
+token itself. The SDK also ships `OrchestrationAccountAuth` (available since 0.1.1), which owns that
 lifecycle instead: lazy first login to `/api/v1/auth/token` with the caller's TLS identity, a
 cached expiry on a monotonic deadline shorter than `expires_in`, a single renewal after a 401,
 and origin/API scoping so credentials never leave that center's public orchestration API.
@@ -429,18 +437,18 @@ allow one retry after a 401 where supported. The `HttpAuthProvider` base provide
 that declines retries. Center accounts and registry tokens stay independent, and registry operations
 are never replayed automatically.
 
-Use [PyPI release history](https://pypi.org/project/workflow-exec-engine/#history) to select a release
-supported by the consuming center. The [Unreleased changelog](../CHANGELOG.md#unreleased) tracks main
-branch changes for the next release.
-
-`ssl_verify=False` is available for controlled development endpoints with untrusted certificates. It is scoped to the created HTTP client and does not change process-wide TLS defaults.
-
-## 11. Execution reporting and replay
-
 Select a PSOP for each request. Use `search_psop` for intent-based discovery and `load_psop` to read
 the chosen definition. `Workflow.declared_host()` reads `workflow_host` or the single host inferred
 from legacy `SelfLoop` tasks and rejects conflicting host declarations. Follow the runnable
 [SPN demo](../examples/README.md) for a ranked search and host-selection example.
+
+Use [PyPI release history](https://pypi.org/project/workflow-exec-engine/#history) to select a release
+supported by the consuming center. The [Unreleased changelog](../CHANGELOG.md#unreleased) tracks main
+branch changes for the next release.
+
+`ssl_verify=False` is available for controlled development endpoints with untrusted certificates. It is scoped to the clients created for that `A2ATransport`: HTTP certificate checks are disabled for the created HTTP client, and gRPC uses an insecure channel for a non-TLS target (an explicit `https://` or `grpcs://` gRPC target is rejected). It does not change process-wide TLS defaults.
+
+## 11. Execution reporting and replay
 
 For a center-authorized host, create one `CenterExecutionReporting(center_url, auth)` session. Pass
 the `ExecutionReporter | None` returned by `reporting.for_psop(workflow)` to `execute_psop` as `reporter`.
@@ -459,8 +467,10 @@ reporting = CenterExecutionReporting(
 )
 ```
 
-- The default center session captures node status and readable summaries. Use `ContentCapture()` for
-  status only, or name approved structured output fields as shown above for detailed replay.
+- The default center session captures node status and readable summaries. `ContentCapture(0, ())` reports
+  status only. Beware that `ContentCapture()` (the constructor default) keeps no text but allows every
+  non-sensitive structured output key, so name approved keys explicitly or pass an empty tuple when disclosure
+  must be limited.
 - The first authorized PSOP binds the session to its reporting identity. If a later PSOP supplies
   a different identity, `for_psop` returns `None` and existing runs continue reporting.
 - The spool defaults to `~/.openan/execution-events`. `OPENAN_EXECUTION_SPOOL` changes the root.

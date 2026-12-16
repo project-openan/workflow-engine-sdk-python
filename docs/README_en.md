@@ -12,6 +12,8 @@ The Python and Java engines follow the same business contract. This package requ
 python -m pip install workflow-exec-engine
 ```
 
+This commit prepares the `1.0.0` 26-winter release; the release workflow publishes it to PyPI when the `v1.0.0` tag is pushed (PyPI currently serves `0.1.2`). Changes after the release are tracked in the [Unreleased changelog section](../CHANGELOG.md#unreleased).
+
 The engine uses the current A2A-T core metadata types for protocol coordination. It does not call an LLM or generate or validate Task-T, Negotiation-T, Authorization-T, or Notification-T business content; the host still invokes `a2a-t-sdk` for those content operations.
 
 ## Minimal integration
@@ -26,7 +28,7 @@ from a2a_t.client import A2ATClient
 from a2a_t.core.standard_templates import PRIVATE_LINE_COMPLAINT_URI
 from workflow_engine import (
     A2ATransport, A2atMessages, ControlPoint, ExtensionSender,
-    MessageContent, NegotiationReply, RouteDecision, TaskResult,
+    NegotiationReply, RouteDecision, TaskResult,
     WorkflowEngineClient, WorkflowExecutor,
 )
 
@@ -50,6 +52,7 @@ class BusinessCallbacks(ControlPoint):
         return RouteDecision.allow() if matches(request.condition) else RouteDecision.deny()
 
     async def on_negotiation(self, request):
+        # Host code builds the terminal negotiation reply with a2a-t-sdk.
         generated = generate_terminal_negotiation_reply_with_a2at(request)
         return NegotiationReply.send(
             A2atMessages.from_generated(generated, [Part(text="supplemented content")])
@@ -130,8 +133,10 @@ finally:
 The host decides how authorization or subscription failures affect its workflow. `send_authorization`
 waits for a final task state, which the caller checks through `is_success`. A rejected subscription
 raises through `acknowledgement`. The subscription stays active after individual notification results
-and ends on explicit close, EOF, idle timeout, or a transport error. Use `heartbeat` and `is_healthy()`
-for local liveness checks.
+and ends on explicit close, EOF, idle timeout, or a transport error. `acknowledgement` and `completion`
+are separate futures; `completion` ends only when the stream ends. Use `heartbeat` and
+`is_healthy(maximum_idle_seconds)` for local liveness checks. A new subscription becomes healthy only
+after some transport activity, including SSE heartbeats.
 
 ## Remote task management
 
@@ -154,9 +159,25 @@ Only controlled development environments should use `ssl_verify=False`. A caller
 
 Management HTTP and execution reporting accept `HttpHeaderProvider`. Share `OrchestrationAccountAuth`
 between `load_psop` and `search_psop` to acquire a first-party account token lazily,
-cache it until expiry and renew once after a 401. Login uses the helper's TLS/mTLS
-identity; credentials are scoped to that center's public orchestration API, including
-any deployment prefix. Redirects are rejected.
+cache it until expiry and renew once after a 401. Credentials are scoped to that center's
+public orchestration API, including any deployment prefix, and to `/api/v1/execution-events`.
+Redirects are rejected. Pass the TLS options `ssl_verify`, `ca_certs_path`, `client_cert_path`,
+`client_key_path`, `client_key_password`, and `crl_path` to `load_psop`/`search_psop` (and
+`RegistryClient`); `OrchestrationAccountAuth` logs in through the same `httpx.AsyncClient`
+those calls create, so login and resource requests share that TLS/mTLS policy.
+
+```python
+import os
+from workflow_engine import OrchestrationAccountAuth, load_psop, search_psop
+
+center = os.environ["ORCH_URL"]
+auth = OrchestrationAccountAuth(
+    center, os.environ["ORCH_USERNAME"], os.environ["ORCH_PASSWORD"],
+)
+tls_options = {"ssl_verify": True, "ca_certs_path": "/run/secrets/center-ca.pem"}
+matches = await search_psop(center, "diagnose leased line complaint", top_n=5, auth_provider=auth, **tls_options)
+workflow = await load_psop(center, matches[0].workflow_id, auth_provider=auth, **tls_options)
+```
 
 For registry authentication use `RegistryClient(url, auth_provider=BearerAuth(token_supplier))`
 or implement async `headers(url, client)` with your existing OAuth2 library. OAuth2
@@ -165,6 +186,7 @@ grants and refresh tokens remain application-owned. The optional
 single retry of a rejected PSOP read/search or reporting batch after 401. Registry operations are never replayed automatically.
 Static `access_token` and `auth_provider` are mutually exclusive. Custom headers are
 validated for duplicate names, invalid characters and reserved transport headers.
+Registry tokens and TLS identity are independent of the center account and of AgentCard credentials.
 
 ## Documentation and verification
 
@@ -175,7 +197,7 @@ validated for duplicate names, invalid characters and reserved transport headers
 - [samples](../samples/) contains the cross-city SPN scenario, a stub center, fixtures, and scenario tests.
 - [Contributing](../CONTRIBUTING.md) and [security reporting](../SECURITY.md).
 
-See [PyPI](https://pypi.org/project/workflow-exec-engine/#history) for published versions and the [Unreleased section](../CHANGELOG.md#unreleased) for changes on the main branch that are pending release.
+See [PyPI](https://pypi.org/project/workflow-exec-engine/#history) for published versions and the [Unreleased section](../CHANGELOG.md#unreleased) for changes on the main branch after `1.0.0`.
 
 ```bash
 python -m pip install -e ".[dev,samples]"

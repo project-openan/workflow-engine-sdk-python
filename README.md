@@ -12,7 +12,7 @@ Python 与 Java 版本遵循同一业务契约。当前 Python SDK 要求 Python
 python -m pip install workflow-exec-engine
 ```
 
-当前 26-winter 发布版本为 `1.0.0`，历史版本见 [PyPI](https://pypi.org/project/workflow-exec-engine/#history)。主分支后续改动记录在 [Changelog 的 Unreleased 章节](https://github.com/project-openan/workflow-engine-sdk-python/blob/main/CHANGELOG.md#unreleased)。
+本次提交准备 26-winter `1.0.0` 发布；推送 `v1.0.0` 标签后由发布流程发布到 PyPI（PyPI 当前最新为 `0.1.2`）。主分支后续改动记录在 [Changelog 的 Unreleased 章节](https://github.com/project-openan/workflow-engine-sdk-python/blob/main/CHANGELOG.md#unreleased)。
 
 执行引擎使用 A2A-T core 元数据协调协议。宿主通过 `a2a-t-sdk` 生成和校验 Task-T、Negotiation-T、Authorization-T、Notification-T 的业务内容，并负责需要的 LLM 调用。
 

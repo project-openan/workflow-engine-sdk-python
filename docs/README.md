@@ -1,6 +1,6 @@
 # 文档索引 / Documentation
 
-中文指南为精简版本，完整示例与细节见对应英文文档；两侧章节编号保持一致。
+`DESIGN_zh.md` 与 `DEVELOPER_GUIDE_zh.md` 为中文精简版，完整示例与细节见对应英文文档。
 
 | 文档 / Document | 简体中文 | English |
 | --- | --- | --- |

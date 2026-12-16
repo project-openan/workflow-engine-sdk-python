@@ -12,7 +12,7 @@ The Python and Java engines follow the same business contract. This package requ
 python -m pip install workflow-exec-engine
 ```
 
-The current 26-winter release is `1.0.0`; see [PyPI](https://pypi.org/project/workflow-exec-engine/#history) for earlier versions. Changes after the release are tracked in the [Unreleased changelog section](../CHANGELOG.md#unreleased).
+This commit prepares the `1.0.0` 26-winter release; the release workflow publishes it to PyPI when the `v1.0.0` tag is pushed (PyPI currently serves `0.1.2`). Changes after the release are tracked in the [Unreleased changelog section](../CHANGELOG.md#unreleased).
 
 The engine uses the current A2A-T core metadata types for protocol coordination. It does not call an LLM or generate or validate Task-T, Negotiation-T, Authorization-T, or Notification-T business content; the host still invokes `a2a-t-sdk` for those content operations.
 
@@ -159,11 +159,12 @@ Only controlled development environments should use `ssl_verify=False`. A caller
 
 Management HTTP and execution reporting accept `HttpHeaderProvider`. Share `OrchestrationAccountAuth`
 between `load_psop` and `search_psop` to acquire a first-party account token lazily,
-cache it until expiry and renew once after a 401. Login uses the helper's TLS/mTLS
-identity; credentials are scoped to that center's public orchestration API, including
-any deployment prefix, and to `/api/v1/execution-events`. Redirects are rejected.
-The TLS options are `ssl_verify`, `ca_certs_path`, `client_cert_path`, `client_key_path`,
-`client_key_password`, and `crl_path`; use the same policy for login and resource requests.
+cache it until expiry and renew once after a 401. Credentials are scoped to that center's
+public orchestration API, including any deployment prefix, and to `/api/v1/execution-events`.
+Redirects are rejected. Pass the TLS options `ssl_verify`, `ca_certs_path`, `client_cert_path`,
+`client_key_path`, `client_key_password`, and `crl_path` to `load_psop`/`search_psop` (and
+`RegistryClient`); `OrchestrationAccountAuth` logs in through the same `httpx.AsyncClient`
+those calls create, so login and resource requests share that TLS/mTLS policy.
 
 ```python
 import os

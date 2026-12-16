@@ -4,7 +4,7 @@
 
 ## Supported Versions
 
-The latest published 1.0.x release and the current `main` branch receive security
+The 1.0.x release line (from v1.0.0) and the current `main` branch receive security
 fixes. API compatibility follows Semantic Versioning as recorded in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -27,7 +27,7 @@ within 90 days. Coordinated disclosure timing will be agreed with the reporter.
 
 ## 中文
 
-安全修复覆盖最近发布的 1.0.x 版本与当前 `main`。API 兼容性遵循
+安全修复覆盖 1.0.x 发布线（自 v1.0.0 起）与当前 `main`。API 兼容性遵循
 [CHANGELOG.md](CHANGELOG.md) 记录的语义化版本约定。
 
 请通过 **security@openan.com** 私下提供问题描述、复现步骤、受影响版本及可能影响。材料请使用脱敏样例，将真实凭据和客户数据留在本地。项目争取在 48 小时内确认收到报告，并在 90 天内提供修复或缓解措施。公开时间与报告人协商。

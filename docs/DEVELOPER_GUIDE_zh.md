@@ -2,7 +2,7 @@
 
 [English](DEVELOPER_GUIDE.md) · [文档索引](README.md)
 
-当前 26-winter 发布版本为 `1.0.0`。本文覆盖安装验证、业务回调、执行、事件、独立协议操作、认证、TLS、PSOP 检索和执行上报；完整的英文版可运行示例见 [English Developer Guide](DEVELOPER_GUIDE.md)。
+本次提交准备 26-winter `1.0.0` 发布（推送 `v1.0.0` 标签后由发布流程发布到 PyPI）。本文覆盖安装验证、业务回调、执行、事件、独立协议操作、认证、TLS、PSOP 检索和执行上报；完整的英文版可运行示例见 [English Developer Guide](DEVELOPER_GUIDE.md)。
 
 ## 1. 安装与验证
 
@@ -101,7 +101,7 @@ class Callbacks(ControlPoint):
 
 `on_self_task` 返回零个或多个输出；输出可以是文本或结构化 JSON，也可包含嵌套数组。使用 `TaskResult.failed(code, message)` 或抛出 `BusinessFailure` 表达安全的业务失败。`on_route` 对每条非空边独立调用，`request.current_results` 是源步骤产生的结果，`request.workflow_input` 是选定的上游窗口。
 
-协商回调需要宿主完成校验与内容生成：
+协商回调需要宿主完成校验与内容生成；以下方法并入上节的 `Callbacks` 类，并沿用同一个 `a2at_client` 与 `Part` 导入：
 
 ```python
 from a2a_t.core.standard_templates import (
@@ -114,42 +114,43 @@ from a2a_t.negotiation.content import (
     NegotiationEndingData,
     NegotiationItem,
 )
-from workflow_engine import A2ATExtension, A2atMessages, NegotiationReply
+from workflow_engine import A2ATExtension, A2atMessages, ControlPoint, NegotiationReply
 
 
-async def on_negotiation(self, request):
-    context = A2atMessages.negotiation_context(request.received)
-    metadata = request.received.message.metadata
-    remote_prompt = metadata[A2ATExtension.NEGOTIATION_T.uri]
-    validated = a2at_client.validate_propose_prompt_and_data_filling(
-        remote_prompt,
-        context,
-        {
-            "type": "object",
-            "properties": {
-                "items": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                "relationship": {"type": "string", "nullable": True},
-            },
-            "required": ["items"],
-        },
-        INFORMATION_NEGOTIATION_PROPOSE_URI,
-    )
-    supplied = [
-        NegotiationItem(name, resolve_business_value(name, request, validated.data))
-        for name in validated.data["items"]
-    ]
-    generated = a2at_client.generate_negotiation_accept_prompt_from_data(
-        NegotiationEndingData(
+class Callbacks(ControlPoint):
+    async def on_negotiation(self, request):
+        context = A2atMessages.negotiation_context(request.received)
+        metadata = request.received.message.metadata
+        remote_prompt = metadata[A2ATExtension.NEGOTIATION_T.uri]
+        validated = a2at_client.validate_propose_prompt_and_data_filling(
+            remote_prompt,
             context,
-            InformationEndingContent(NegotiationConclusion.ACCEPT, supplied),
-        ),
-        INFORMATION_NEGOTIATION_ACCEPT_REJECT_URI,
-    )
-    return NegotiationReply.send(
-        A2atMessages.from_generated(
-            generated, [Part(text="business-supplied clarification")]
+            {
+                "type": "object",
+                "properties": {
+                    "items": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                    "relationship": {"type": "string", "nullable": True},
+                },
+                "required": ["items"],
+            },
+            INFORMATION_NEGOTIATION_PROPOSE_URI,
         )
-    )
+        supplied = [
+            NegotiationItem(name, resolve_business_value(name, request, validated.data))
+            for name in validated.data["items"]
+        ]
+        generated = a2at_client.generate_negotiation_accept_prompt_from_data(
+            NegotiationEndingData(
+                context,
+                InformationEndingContent(NegotiationConclusion.ACCEPT, supplied),
+            ),
+            INFORMATION_NEGOTIATION_ACCEPT_REJECT_URI,
+        )
+        return NegotiationReply.send(
+            A2atMessages.from_generated(
+                generated, [Part(text="business-supplied clarification")]
+            )
+        )
 ```
 
 `request.previous_exchanges` 是已排序的历史，`remaining_wait_seconds` 是剩余预算。宿主校验并解释提案后再决定；Accept、Reject、Abort 复用收到的 `id`、`round` 与 `maxRounds`，SDK 只写入终态 `performative`。不要调用已移除的 `start_negotiation`、`receive_negotiation`、`continue_negotiation`，也不要发送旧的 `negotiationId/status/extra` 结构。本地停止使用 `NegotiationReply.stop("negotiation.rejected", "Host rejected the proposal")`；若远端任务已存在，本地停止、超时、取消或无效协商响应会触发有界的尽力 A2A 任务取消，但不会伪造 Reject/Abort，也不覆盖原始失败。
@@ -204,7 +205,7 @@ Runner 生命周期事件：`start`、`complete`、`error`、`close`。
 
 ## 6. 独立的授权和订阅
 
-Authorization-T 和 Notification-T 使用各自的 `A2ATransport` 与 `ExtensionSender`，与工作流任务的连接、运行时和生命周期分离。授权是一次性操作，`send_authorization()` 等待远端任务终态；通知使用 `open_notification()` 返回的长连接句柄，`acknowledgement` 表示订阅结果，`completion` 表示流结束。单条通知结果不结束订阅；SSE 心跳、显式取消、停机、远端 EOF、空闲超时或传输异常才会结束流。`heartbeat` 与 `is_healthy(maximum_idle_seconds)` 可用于本地存活性判断。示例与 ACK、空闲超时说明见[英文开发指南](DEVELOPER_GUIDE.md#6-authorization-t-and-notification-t)。
+Authorization-T 和 Notification-T 使用各自的 `A2ATransport` 与 `ExtensionSender`，与工作流任务的连接、运行时和生命周期分离。授权是一次性操作，`send_authorization()` 等待远端任务终态；通知使用 `open_notification()` 返回的长连接句柄，`acknowledgement` 表示订阅结果，`completion` 表示流结束。单条通知结果不结束订阅；持续到达的 SSE 心跳可保持连接存活，显式取消、停机、远端 EOF、空闲超时或传输异常才会结束流。`heartbeat` 与 `is_healthy(maximum_idle_seconds)` 可用于本地存活性判断。示例与 ACK、空闲超时说明见[英文开发指南](DEVELOPER_GUIDE.md#6-authorization-t-and-notification-t)。
 
 ## 7. 读取和管理远端任务
 
@@ -284,7 +285,7 @@ workflow = await load_psop(center, matches[0].workflow_id, auth_provider=auth, *
 
 选择 PSOP 时，`search_psop` 按业务意图返回候选，`load_psop` 读取选定定义；`Workflow.declared_host()` 读取 `workflow_host` 或从旧定义的 `SelfLoop` 推导，并拒绝冲突声明。完整示例见 [SPN 场景](../samples/README.md)。
 
-`ssl_verify=False` 仅用于受控开发环境的自签名端点，作用于创建的 HTTP 客户端，不改变进程级 TLS 默认值。
+`ssl_verify=False` 仅用于受控开发环境的自签名端点。它只作用于该 `A2ATransport` 创建的客户端：HTTP 客户端关闭证书校验；gRPC 的非 TLS 目标使用非加密通道，显式 `https://`/`grpcs://` 目标会被拒绝。它不改变进程级 TLS 默认值。
 
 ## 11. 执行上报与回放
 

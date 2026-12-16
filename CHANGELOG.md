@@ -36,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   different identity runs without reporting and leaves the existing reporter active.
 - Source builds require setuptools 77.0.3 or later. CI and release run SDK and SPN scenario tests,
   verify sdist and wheel contents, and install the wheel for an independent smoke test.
-- Documentation lives under `docs/`, tests under `tests/`, runnable examples under `examples/`, the
-  SPN scenario under `samples/`, and the smoke script at `scripts/verify_sdk.py`. Links and scripts
-  written against the v0.1.2 root paths must be updated.
+- The design/developer/maintainer guides and the English README live under `docs/`, tests under
+  `tests/`, runnable examples under `examples/`, the SPN scenario under `samples/`, and the smoke
+  script at `scripts/verify_sdk.py`. Links and scripts written against the v0.1.2 root paths must
+  be updated.
 - CI enforces the 95 percent line-coverage gate over the package plus examples and samples, and a
   separate package-only 95 percent check on the same run; `coverage[toml]` is part of the `dev`
   extra.
@@ -66,8 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Re-resolve the SDK dependencies on upgrade to install or refresh `a2a-sdk[grpc]` and its `grpcio`
   dependency. HTTP-only clients can still import and use the SDK without `grpcio`.
 - Review any use of internal observation or transport symbols after the package split.
-- Documentation, tests and the smoke script moved from the repository root into `docs/`, `tests/`
-  and `scripts/`; update external links or automation that used the v0.1.2 paths.
+- `DESIGN.md`, `DEVELOPER_GUIDE.md`, `MAINTAINERS.md` and `README_en.md` moved from the repository root
+  into `docs/`, the test modules moved into `tests/`, and `verify_sdk.py` moved into `scripts/`.
+  Update external links or automation that used the v0.1.2 paths.
 
 ## [0.1.2] - 2026-11-28
 

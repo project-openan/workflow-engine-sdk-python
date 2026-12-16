@@ -446,7 +446,7 @@ Use [PyPI release history](https://pypi.org/project/workflow-exec-engine/#histor
 supported by the consuming center. The [Unreleased changelog](../CHANGELOG.md#unreleased) tracks main
 branch changes for the next release.
 
-`ssl_verify=False` is available for controlled development endpoints with untrusted certificates. It is scoped to the created HTTP client and does not change process-wide TLS defaults.
+`ssl_verify=False` is available for controlled development endpoints with untrusted certificates. It is scoped to the clients created for that `A2ATransport`: HTTP certificate checks are disabled for the created HTTP client, and gRPC uses an insecure channel for a non-TLS target (an explicit `https://` or `grpcs://` gRPC target is rejected). It does not change process-wide TLS defaults.
 
 ## 11. Execution reporting and replay
 

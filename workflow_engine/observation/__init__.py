@@ -3,6 +3,9 @@
 
 """CloudEvents reporting for workflow hosts."""
 
+# Kept outside __all__ for existing reporter transport probes.
+import httpx as httpx
+
 from ._events import LIFECYCLE_EVENTS, PREFIX
 from ._events import _Run as _Run  # Compatibility for the integration fault-injection probe.
 from ._reporter import (

@@ -2252,3 +2252,20 @@ def test_reporting_package_preserves_existing_imports():
     assert observation.ContentCapture is content.ContentCapture is observation_content.ContentCapture
     assert spool.SpoolInUseError is observation_spool.SpoolInUseError
     assert spool.SpoolLease is observation_spool.SpoolLease
+
+
+def test_observation_transport_replacement_reaches_the_sender(tmp_path, monkeypatch):
+    from workflow_engine import observation
+
+    opened = Event()
+
+    def open_client(**kwargs):
+        opened.set()
+        return httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(503)), **kwargs)
+
+    monkeypatch.setattr(observation, "httpx", SimpleNamespace(Client=open_client, URL=httpx.URL))
+    reporter = ExecutionReporter(ENDPOINT, "synthetic-token", SOURCE, tmp_path)
+    try:
+        assert opened.wait(3)
+    finally:
+        reporter.close()

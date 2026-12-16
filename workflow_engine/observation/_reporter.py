@@ -349,7 +349,11 @@ class ExecutionReporter:
 
     def _send(self):
         failures = {}
-        with httpx.Client(verify=self._verify, timeout=5, follow_redirects=False) as client:
+        # Resolve the package binding at sender startup so a scoped replacement
+        # does not have to patch the global HTTP client used by the rest of the SDK.
+        from . import httpx as transport
+
+        with transport.Client(verify=self._verify, timeout=5, follow_redirects=False) as client:
             while not self._stop_sender.is_set():
                 try:
                     for folder in sorted(self._spool.iterdir()):

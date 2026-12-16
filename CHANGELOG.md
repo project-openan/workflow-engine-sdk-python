@@ -35,6 +35,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Source builds require setuptools 77.0.3 or later. CI and release run SDK and SPN scenario tests,
   verify sdist and wheel contents, and install the wheel for an independent smoke test.
 
+### Fixed
+
+- AgentCard validation reports all errors from the input batch and identifies duplicate names
+  as ambiguous. A rejected refresh preserves the previously installed cards.
+- `RegistryClient.fetch_raw_agent_cards()` lets hosts scope the catalogue before parsing.
+- `execute_psop` validates only the AgentCards referenced by remote PSOP tasks when it owns the transport.
+- A forked process discards inherited spool descriptors. An in-flight acknowledgement can still
+  confirm delivery after shutdown requests the sender to stop.
+- Reporter shutdown supports separate persistence, delivery and worker exit timeouts.
+  `wait_persisted(timeout)` confirms writer completion, and `wait_closed(timeout)` confirms
+  that both workers have stopped and released the spool lease.
+
 ### Upgrade notes
 
 - A custom client that raises protocol exceptions should implement `map_task_failure()` to retain

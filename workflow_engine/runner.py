@@ -41,6 +41,7 @@ from workflow_engine.client.sensitive_data import redact
 from workflow_engine.control.control_points import ControlPoint, EventCallback
 from workflow_engine.core.executor import WorkflowExecutionClient, WorkflowExecutor
 from workflow_engine.core.models import ExecutionResult, Workflow
+from workflow_engine.client.agentcard_normalizer import agent_card_name
 
 
 def _serialize(data: Any) -> Any:
@@ -175,8 +176,9 @@ async def execute_psop(
     emitter = _EventEmitter()
     owned_client: WorkflowEngineClient | None = None
     if engine_client is None:
+        names = workflow.referenced_agent_names()
         transport = A2ATransport(
-            agent_cards=agent_cards,
+            agent_cards=[card for card in agent_cards if agent_card_name(card) in names],
             credentials_config=credentials_config,
             ssl_verify=ssl_verify,
             ca_certs_path=ca_certs_path,

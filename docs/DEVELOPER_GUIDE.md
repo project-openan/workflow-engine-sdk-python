@@ -402,8 +402,11 @@ if matches:
 registry = RegistryClient(
     os.environ["REGISTRY_URL"], access_token=os.environ["REGISTRY_API_TOKEN"], **tls_options
 )
-agent_cards = await registry.fetch_agent_cards()
+agent_cards = await registry.fetch_raw_agent_cards()
 ```
+
+Pass the raw catalogue to `execute_psop` so it selects referenced cards before validating them.
+When constructing a transport yourself, use `Workflow.referenced_agent_names()` to scope the catalogue.
 
 The example above is the host-managed path: one session, with the host acquiring and caching the
 token itself. The SDK also ships `OrchestrationAccountAuth` (0.1.1 and later), which owns that
@@ -466,6 +469,13 @@ reporting = CenterExecutionReporting(
 - The runner delivers execution outcomes even if reporting is unavailable. To confirm delivery, wait
   for `reporter.await_delivery(execution_id, timeout)` in a worker thread. On host shutdown call
   `await asyncio.to_thread(reporting.close)` so credential callbacks can finish on the event loop.
+  Before reusing or cleaning the same spool, use `await asyncio.to_thread(reporting.wait_closed, timeout)`
+  and check that it returns `True`. The spool stays exclusive until both workers exit. When using
+  `ExecutionReporter` directly, `close(timeout)` returns whether the outbox drained within the
+  shared budget. The optional `persist_timeout`, `delivery_timeout`, and `shutdown_timeout`
+  give each stage its own budget. `wait_persisted(timeout)` confirms the writer has finished
+  processing its queue. A restart with the same endpoint, source, and spool root retries pending
+  events committed to disk, even if the previous reporter never received their acknowledgement.
 
 `ExecutionReporter` is available for hosts with a separately issued reporting token and source.
 The [design notes](DESIGN.md#10-execution-reporting) explain per-run correlation and recovery.

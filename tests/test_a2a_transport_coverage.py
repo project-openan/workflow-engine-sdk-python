@@ -331,6 +331,26 @@ def test_build_card_map_rejects_duplicate_name():
         A2ATransport([_card("dup"), _card("dup")])
 
 
+async def test_card_validation_reports_all_issues_and_preserves_the_previous_map():
+    malformed = {"name": "unparseable", "capabilities": "not a message"}
+    incomplete = AgentCard(name="incomplete")
+    duplicate = _card("duplicate")
+    async with A2ATransport([_card("existing")]) as transport:
+        with pytest.raises(ValueError) as failure:
+            transport.update_agent_cards([
+                malformed, incomplete, None, duplicate, duplicate, _card("unparseable"),
+            ])
+        report = str(failure.value)
+        assert "unparseable" in report and "Failed to parse AgentCard dict" in report
+        assert "not a message" not in report
+        assert "AgentCard capabilities are required: incomplete" in report
+        assert "AgentCard supported_interfaces are required: incomplete" in report
+        assert "AgentCard must not be null" in report
+        assert "Duplicate AgentCard name: duplicate" in report
+        assert "Duplicate AgentCard name: unparseable (dispatch is ambiguous with card[0])" in report
+        assert transport.agent_names == ["existing"]
+
+
 async def test_accessors_expose_configured_state():
     """TC-TRANS-010 | 访问器返回已配置的 agent 名称、httpx 客户端与超时
 

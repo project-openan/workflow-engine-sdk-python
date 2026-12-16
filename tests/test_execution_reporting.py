@@ -156,6 +156,7 @@ def test_spool_ownership_outlives_a_timed_out_close_and_is_visible_to_another_pr
         _run(reporter, str(uuid4())).finish("succeeded")
         assert entered.wait(3)
         assert not reporter.close(timeout=0.01)
+        assert not reporter.wait_closed(timeout=0)
         with pytest.raises(SpoolInUseError):
             ExecutionReporter(ENDPOINT, "test-token", SOURCE, tmp_path)
         rejected = subprocess.run(contender_command, cwd=project_root, capture_output=True, timeout=5)
@@ -163,9 +164,159 @@ def test_spool_ownership_outlives_a_timed_out_close_and_is_visible_to_another_pr
     finally:
         release.set()
         reporter.close()
+    assert reporter.wait_closed(timeout=0)
     subprocess.run(contender_command, cwd=project_root, check=True, timeout=5)
     with_reporter = ExecutionReporter(ENDPOINT, "test-token", SOURCE, tmp_path)
     assert with_reporter.close()
+
+
+def test_reporting_session_waits_for_worker_exit_even_when_delivery_cannot_drain(tmp_path, monkeypatch):
+    entered, release = Event(), Event()
+
+    def unavailable(_request):
+        entered.set()
+        assert release.wait(5)
+        return httpx.Response(503)
+
+    client = httpx.Client
+    transport = httpx.MockTransport(unavailable)
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=transport, **kwargs))
+    session = CenterExecutionReporting("http://127.0.0.1:17000", "synthetic-token", spool=tmp_path)
+    assert not session.wait_closed(timeout=0)
+    reporter = session.for_psop(_reporting_identity())
+    assert reporter is not None
+    try:
+        _run(reporter, str(uuid4())).finish("succeeded")
+        assert entered.wait(3)
+        session.close(timeout=0.01)
+        assert session.active_reporter() is None
+        assert not session.wait_closed(timeout=0)
+    finally:
+        release.set()
+        session.close()
+    assert session.wait_closed(timeout=5)
+    assert list(tmp_path.glob("*/*/*.json")), "undelivered events remain available for replay"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
+def test_forked_descendant_cannot_keep_the_exited_owners_spool_locked(tmp_path):
+    from workflow_engine.observation_spool import SpoolLease
+
+    owner_script = """
+import os
+from pathlib import Path
+import sys
+from workflow_engine.observation_spool import SpoolLease
+
+lease = SpoolLease(Path(sys.argv[1]))
+if os.fork():
+    os._exit(0)
+os.read(0, 1)
+os._exit(0)
+"""
+    with subprocess.Popen([sys.executable, "-c", owner_script, str(tmp_path)],
+                          stdin=subprocess.PIPE) as owner:
+        assert owner.wait(timeout=5) == 0
+        SpoolLease(tmp_path).close()
+
+
+def test_close_timeout_does_not_wait_for_acknowledgement_filesystem_io(tmp_path, monkeypatch):
+    accepting, release, closed = Event(), Event(), Event()
+    acknowledge = ExecutionReporter._acknowledge
+
+    def delayed_acknowledge(self, paths):
+        accepting.set()
+        assert release.wait(5)
+        return acknowledge(self, paths)
+
+    monkeypatch.setattr(ExecutionReporter, "_acknowledge", delayed_acknowledge)
+    reporter = _reporter(tmp_path, monkeypatch, lambda request: _ack(_batch(request), _batch(request)[-1]["seq"]))
+    results = []
+
+    def close():
+        results.append(reporter.close(0.05))
+        closed.set()
+
+    closer = Thread(target=close, daemon=True)
+    try:
+        _run(reporter, str(uuid4())).finish("succeeded")
+        assert accepting.wait(5)
+        closer.start()
+        assert closed.wait(0.5)
+        assert results == [False]
+        assert not reporter.wait_closed(0)
+    finally:
+        release.set()
+        if closer.ident is not None:
+            closer.join(5)
+        reporter.close()
+        assert reporter.wait_closed(5)
+
+
+def test_wait_for_late_ack_after_close_requests_sender_stop(tmp_path, monkeypatch):
+    entered, release = Event(), Event()
+
+    def center(request):
+        events = _batch(request)
+        if events[-1]["type"] == PREFIX + "execution.finished.v1":
+            entered.set()
+            assert release.wait(5)
+        return _ack(events, events[-1]["seq"])
+
+    reporter = _reporter(tmp_path, monkeypatch, center)
+    execution_id = str(uuid4())
+    answers = []
+    waiting, done = Event(), Event()
+
+    def wait_for_ack():
+        waiting.set()
+        answers.append(reporter.await_delivery(execution_id, 5))
+        done.set()
+
+    waiter = Thread(target=wait_for_ack, daemon=True)
+    try:
+        _run(reporter, execution_id).finish("succeeded")
+        assert entered.wait(5)
+        assert not reporter.close(0.02)
+        waiter.start()
+        assert waiting.wait(5)
+        assert not done.wait(0.15)
+    finally:
+        release.set()
+        reporter.close(timeout=0)
+        assert reporter.wait_closed(5)
+        if waiter.ident is not None:
+            waiter.join(5)
+    assert answers == [True]
+
+
+def test_writer_timeout_retains_the_lease_and_finishes_writing_the_queue(tmp_path, monkeypatch):
+    writing, release = Event(), Event()
+    persist = ExecutionReporter._persist
+
+    def delayed_persist(self, path, event, **kwargs):
+        writing.set()
+        assert release.wait(5)
+        return persist(self, path, event, **kwargs)
+
+    monkeypatch.setattr(ExecutionReporter, "_persist", delayed_persist)
+    reporter = _reporter(tmp_path, monkeypatch, lambda _: httpx.Response(503))
+    execution_id = str(uuid4())
+    try:
+        _run(reporter, execution_id).finish("succeeded")
+        assert writing.wait(5)
+        assert not reporter.close(persist_timeout=0.01, delivery_timeout=0, shutdown_timeout=0.01)
+        assert not reporter.wait_persisted(0)
+        assert not reporter.wait_closed(0)
+        with pytest.raises(SpoolInUseError):
+            ExecutionReporter(ENDPOINT, "synthetic-token", SOURCE, tmp_path)
+    finally:
+        release.set()
+        assert reporter.wait_persisted(5)
+        assert reporter.wait_closed(5)
+    events = [json.loads(path.read_text(encoding="utf-8"))
+              for path in sorted((reporter._spool / execution_id).glob("*.json"))]
+    assert [event["seq"] for event in events] == ["1", "2"]
 
 
 def test_delivery_wait_is_per_execution_and_closed_batch_leaves_outbox(tmp_path, monkeypatch):

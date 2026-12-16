@@ -24,7 +24,7 @@ from loguru import logger
 import httpx
 
 # protobuf imports are always available (independent of a2a SDK)
-from google.protobuf.json_format import MessageToJson
+from google.protobuf.json_format import MessageToJson, ParseError
 from google.protobuf.struct_pb2 import Struct
 
 try:
@@ -42,7 +42,7 @@ from workflow_engine.client.auth_manager import AuthManager
 from workflow_engine.client.protocol_logger import log_response
 from workflow_engine.client.protocol_interceptor import ProtocolLoggingInterceptor
 from workflow_engine.client.sse_normalization import apply_sse_normalization
-from workflow_engine.client.agentcard_normalizer import normalize_agent_dict
+from workflow_engine.client.agentcard_normalizer import agent_card_name, normalize_agent_dict
 from workflow_engine.client.transport_activity import install_activity_hook
 from workflow_engine.client import _stream_events
 from workflow_engine.client._grpc_channels import GrpcChannels
@@ -92,8 +92,7 @@ class A2ATransport:
         self._notification_ack_timeout_seconds = float(
             notification_ack_timeout_seconds
         )
-        normalized_cards = self._normalize_cards(agent_cards)
-        self._card_map = self._build_card_map(normalized_cards)
+        self._card_map = self._build_card_map(agent_cards)
         self._send_timeout_seconds = send_timeout_seconds
         self._owns_httpx_client = httpx_client is None
         self._closed = False
@@ -108,7 +107,7 @@ class A2ATransport:
         # on a caller-provided client as well.
         install_activity_hook(self._httpx_client)
         self._auth_manager = AuthManager(
-            normalized_cards, credentials_config,
+            list(self._card_map.values()), credentials_config,
             credential_encryption_key=credential_encryption_key,
         )
         self._auth_manager.set_httpx_client(self._httpx_client)
@@ -155,52 +154,78 @@ class A2ATransport:
         return normalize_agent_dict(agent_dict)
 
     @staticmethod
-    def _normalize_cards(agent_cards: List[Any]) -> List[Any]:
+    def _normalize_card(card: Any, infer_security_requirements: bool) -> Any:
+        if not isinstance(card, dict):
+            return copy.deepcopy(card)
+
         import json
         try:
             from a2a.types import AgentCard
             from google.protobuf.json_format import Parse
-        except ImportError:
-            AgentCard = None
-            Parse = None
-        result = []
-        for card in agent_cards:
-            if isinstance(card, dict):
-                normalized = normalize_agent_dict(card)
-                if AgentCard is None or Parse is None:
-                    raise TypeError(
-                        "agent_cards contains dict entries but a2a-sdk is not "
-                        "installed; pass protobuf AgentCard objects instead "
-                        "(e.g. via RegistryClient.fetch_agent_cards())."
-                    )
-                try:
-                    card = Parse(json.dumps(normalized), AgentCard())
-                except Exception as e:
-                    raise TypeError(f"Failed to parse AgentCard dict: {e}") from e
-                name = getattr(card, "name", "") or "<unknown>"
-                logger.info(f"[Transport] Auto-normalized dict AgentCard -> {name}")
-            result.append(copy.deepcopy(card))
-        return result
+        except ImportError as error:
+            raise TypeError(
+                "agent_cards contains dict entries but a2a-sdk is not installed"
+            ) from error
+        try:
+            payload = normalize_agent_dict(card, infer_security_requirements=infer_security_requirements)
+            normalized = Parse(json.dumps(payload), AgentCard())
+        except (ParseError, TypeError, ValueError, AttributeError) as error:
+            # Protobuf errors can include card values. The batch diagnostic crosses the host boundary.
+            raise TypeError(f"Failed to parse AgentCard dict ({type(error).__name__})") from error
+        logger.info("[Transport] Auto-normalized dict AgentCard -> {}", normalized.name or "<unknown>")
+        return normalized
 
-    @staticmethod
-    def _build_card_map(agent_cards: List[Any]) -> Dict[str, Any]:
+    @classmethod
+    def validate_agent_cards(
+        cls, agent_cards: List[Any], *,
+        infer_security_requirements: bool = False,
+    ) -> List[Any]:
+        """Decode and validate a selected batch without constructing a transport."""
+        return list(cls._build_card_map(
+            agent_cards, infer_security_requirements=infer_security_requirements,
+        ).values())
+
+    @classmethod
+    def _build_card_map(
+        cls, agent_cards: List[Any], *, infer_security_requirements: bool = False,
+    ) -> Dict[str, Any]:
         cards: Dict[str, Any] = {}
-        for card in agent_cards:
+        errors: list[str] = []
+        first_index: dict[str, int] = {}
+        parse_errors = 0
+        for index, raw_card in enumerate(agent_cards):
+            name = agent_card_name(raw_card)
+            has_name = name is not None and bool(name.strip())
+            if has_name:
+                first = first_index.setdefault(name, index)
+                if first != index:
+                    errors.append(
+                        f"card[{index}]: Duplicate AgentCard name: {name} "
+                        f"(dispatch is ambiguous with card[{first}])"
+                    )
+            try:
+                card = cls._normalize_card(raw_card, infer_security_requirements)
+            except TypeError as error:
+                errors.append(f"card[{index}] ({name!r}): {error}")
+                parse_errors += 1
+                continue
             if card is None:
-                raise ValueError("AgentCard must not be null")
-            name = getattr(card, "name", "")
-            if not name or not name.strip():
-                raise ValueError("AgentCard name must not be blank")
+                errors.append(f"card[{index}]: AgentCard must not be null")
+                continue
+            if not has_name:
+                errors.append(f"card[{index}]: AgentCard name must not be blank and must be a string")
+            elif index == first_index[name]:
+                cards[name] = card
             capabilities = getattr(card, "capabilities", None)
             if capabilities is None or (
                 hasattr(card, "HasField") and not card.HasField("capabilities")
             ):
-                raise ValueError(f"AgentCard capabilities are required: {name}")
+                errors.append(f"card[{index}]: AgentCard capabilities are required: {name}")
             if not list(getattr(card, "supported_interfaces", ()) or ()):
-                raise ValueError(f"AgentCard supported_interfaces are required: {name}")
-            if name in cards:
-                raise ValueError(f"Duplicate AgentCard name: {name}")
-            cards[name] = card
+                errors.append(f"card[{index}]: AgentCard supported_interfaces are required: {name}")
+        if errors:
+            error_type = TypeError if parse_errors == len(errors) else ValueError
+            raise error_type("Invalid AgentCard batch: " + "; ".join(errors))
         return cards
 
     # ------------------------------------------------------------------
@@ -241,9 +266,9 @@ class A2ATransport:
         return self._card_map.get(agent_name)
 
     def update_agent_cards(self, agent_cards: List[Any]):
-        normalized_cards = self._normalize_cards(agent_cards)
-        self._card_map = self._build_card_map(normalized_cards)
-        self._auth_manager.update_agent_cards(normalized_cards)
+        cards = self._build_card_map(agent_cards)
+        self._auth_manager.update_agent_cards(list(cards.values()))
+        self._card_map = cards
         # Cached clients captured the previous cards, protocol bindings and
         # interceptor set, so they must not outlive the update.
         self._a2a_clients.clear()

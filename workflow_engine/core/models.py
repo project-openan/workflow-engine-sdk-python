@@ -323,6 +323,13 @@ class Workflow:
             workflow_host=host,
         )
 
+    def referenced_agent_names(self) -> set[str]:
+        """Names used by remote tasks on any branch of this PSOP."""
+        return {
+            task.agent for step in self.steps if step.step_type != StepType.SELF_LOOP
+            for task in step.subtasks if task.agent
+        }
+
     def declared_host(self) -> str | None:
         """The host this PSOP declares as its executor, or ``None`` when it declares none.
 

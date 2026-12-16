@@ -12,6 +12,8 @@ Python 与 Java 版本遵循同一业务契约。当前 Python SDK 要求 Python
 python -m pip install workflow-exec-engine
 ```
 
+当前 26-winter 发布版本为 `1.0.0`，历史版本见 [PyPI](https://pypi.org/project/workflow-exec-engine/#history)。主分支后续改动记录在 [Changelog 的 Unreleased 章节](https://github.com/project-openan/workflow-engine-sdk-python/blob/main/CHANGELOG.md#unreleased)。
+
 执行引擎使用 A2A-T core 元数据协调协议。宿主通过 `a2a-t-sdk` 生成和校验 Task-T、Negotiation-T、Authorization-T、Notification-T 的业务内容，并负责需要的 LLM 调用。
 
 ## 最小集成
@@ -26,7 +28,7 @@ from a2a_t.client import A2ATClient
 from a2a_t.core.standard_templates import PRIVATE_LINE_COMPLAINT_URI
 from workflow_engine import (
     A2ATransport, A2atMessages, ControlPoint, ExtensionSender,
-    MessageContent, NegotiationReply, RouteDecision, TaskResult,
+    NegotiationReply, RouteDecision, TaskResult,
     WorkflowEngineClient, WorkflowExecutor,
 )
 
@@ -53,6 +55,7 @@ class BusinessCallbacks(ControlPoint):
         return RouteDecision.allow() if matches(request.condition) else RouteDecision.deny()
 
     async def on_negotiation(self, request):
+        # 宿主基于 a2a-t-sdk 生成终态协商回复
         generated = generate_terminal_negotiation_reply_with_a2at(request)
         return NegotiationReply.send(
             A2atMessages.from_generated(generated, [Part(text="补充后的业务内容")])
@@ -135,7 +138,7 @@ finally:
     await notification_transport.close()
 ```
 
-授权或订阅失败不会自动阻断后续工作流。`send_authorization` 会等待授权任务到达终态，集成方通过 `is_success` 判断结果；订阅拒绝会让 `acknowledgement` 抛错，普通消息和 artifact 不算 ACK。订阅确认与长连接结束是两个不同 Future；业务任务终态不会自动关闭独立订阅，持续到达的 SSE 心跳可保持长连接存活。显式关闭、远端 EOF、空闲超时或传输异常会结束流。`heartbeat` 和 `is_healthy()` 可用于本地存活性判断。
+授权或订阅失败不会自动阻断后续工作流。`send_authorization` 会等待授权任务到达终态，集成方通过 `is_success` 判断结果；订阅拒绝会让 `acknowledgement` 抛错，普通消息和 artifact 不算 ACK。订阅确认与长连接结束是两个不同 Future；业务任务终态不会自动关闭独立订阅，持续到达的 SSE 心跳可保持长连接存活。显式关闭、远端 EOF、空闲超时或传输异常会结束流。`heartbeat` 和 `is_healthy(maximum_idle_seconds)` 可用于本地存活性判断。
 
 ## 远端任务管理
 
@@ -185,7 +188,7 @@ Bearer Token；OAuth2 的申请、刷新由业务已有认证库完成，也可�
 `invalidate(url, rejected_headers) -> bool`，返回 `True` 时，PSOP 读取、搜索或上报批次可在 401 后重试一次。注册中心操作不自动重放。认证头不允许重复名称、换行或覆盖 Host 等传输头。
 中心地址支持部署路径前缀，账号令牌仍限定在该前缀下的公开编排 API。
 
-已发布版本见 [PyPI](https://pypi.org/project/workflow-exec-engine/#history)。主分支待发布改动记录在 [Changelog 的 Unreleased 章节](https://github.com/project-openan/workflow-engine-sdk-python/blob/main/CHANGELOG.md#unreleased)。
+历史版本见 [PyPI](https://pypi.org/project/workflow-exec-engine/#history)，更新记录见 [Changelog](https://github.com/project-openan/workflow-engine-sdk-python/blob/main/CHANGELOG.md)。
 
 ## 文档与验证
 
